@@ -3,7 +3,7 @@ import { redis } from './store.js';
 const KEY = 'stacy:commands';
 const TZ = process.env.TIME_ZONE || 'Africa/Nairobi';
 const DEFAULTS = {
-  hello: 'Hello! Welcome to STACY XMD. Send !menu to see commands.',
+  hello: 'Hello! Welcome to STACY XMD. Send menu to see commands.',
   about: 'STACY XMD is a WhatsApp bot.',
   contact: 'Edit this reply with your contact details.',
   hours: 'Edit this reply with your opening hours.',
@@ -23,17 +23,20 @@ export const BUILTINS = {
   ping: { about: 'Checks that the bot is alive.', run: () => 'Pong' },
   time: { about: 'Current date and time.', run: () => new Date().toLocaleString('en-GB', { timeZone: TZ }) },
   uptime: { about: 'Minutes since the last restart.', run: () => `Up for ${Math.floor(process.uptime() / 60)} min` },
-  pay: { about: '!pay 100 sends an M-Pesa prompt.' },
+  pay: { about: 'pay 100 sends an M-Pesa prompt.' },
   payments: { about: 'Owner: last 5 payments.' },
   shop: { about: 'Shows items for sale.' },
-  buy: { about: '!buy CODE pays for an item.' },
+  buy: { about: 'buy CODE pays for an item.' },
+  receipt: { about: 'Sends your last payment receipt again.' },
   agent: { about: 'Asks for a person.' },
   bot: { about: 'Owner: resumes auto replies.' },
-  weather: { about: 'Use !weather followed by a city.', run: (arg) => weather(arg || undefined) },
+  weather: { about: 'Use weather followed by a city.', run: (arg) => weather(arg || undefined) },
 };
 
 // Adds the starter commands once, so deleted ones stay deleted
 export async function seed() {
+  // Older installs still have the "!menu" greeting saved
+  if ((await redis('HGET', KEY, 'hello')) === DEFAULTS.hello.replace('menu', '!menu')) await redis('HSET', KEY, 'hello', DEFAULTS.hello);
   if (!(await redis('SET', 'stacy:seeded', '1', 'NX'))) return;
   for (const [name, reply] of Object.entries(DEFAULTS)) await redis('HSETNX', KEY, name, reply);
 }
@@ -46,7 +49,7 @@ export async function listCommands() {
   const rows = await redis('HGETALL', 'stacy:links');
   const links = {};
   for (let i = 0; i < rows.length; i += 2) links[rows[i]] = rows[i + 1];
-  const names = [...new Set([...Object.keys(BUILTINS), ...Object.keys(saved), ...files])].sort();
+  const names = [...new Set([...Object.keys(BUILTINS), ...Object.keys(saved), ...files, ...Object.keys(links)])].sort();
   return names.map((name) => ({
     name,
     reply: saved[name] ?? '',
@@ -55,6 +58,21 @@ export async function listCommands() {
     builtin: name in BUILTINS,
     about: BUILTINS[name]?.about ?? '',
   }));
+}
+
+// Without a prefix, only react when the whole message looks like a command,
+// so ordinary sentences such as "time to go" are left alone
+export async function parseCommand(input) {
+  const [first = '', ...args] = input.trim().replace(/^!/, '').split(/\s+/);
+  const name = first.toLowerCase();
+  if (!/^[a-z0-9_-]{1,30}$/.test(name)) return null;
+  const has = async (key, field) => (await redis('HEXISTS', key, field)) === 1;
+  let ok;
+  if (name === 'pay') ok = !args.length || (args.length <= 2 && args.every((a) => /^\+?\d+$/.test(a)));
+  else if (name === 'buy') ok = args.length === 1 && await has('stacy:products', args[0].toLowerCase());
+  else if (name === 'weather') ok = args.length <= 3 && !/https?:|www\./i.test(input);
+  else ok = !args.length && (Object.hasOwn(BUILTINS, name) || await has(KEY, name) || await has('stacy:files', name) || await has('stacy:links', name));
+  return ok ? { name, args } : null;
 }
 
 export async function answer(name, arg) {
