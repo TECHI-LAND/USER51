@@ -5,7 +5,7 @@ h1{font-size:2rem;margin:0 0 1rem}input,textarea,button{font:inherit;width:100%;
 button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font-size:2.5rem;letter-spacing:.2em;text-align:center}li button{width:auto;margin-right:.5rem}pre{white-space:pre-wrap}</style>
 <title>STACY XMD commands</title><h1>Commands</h1>
 <input id="pw" type="password" placeholder="Admin password"><button id="load">Show commands</button>
-<input id="cmd" placeholder="Command name, without !"><textarea id="rep" rows="4" placeholder="Reply the bot sends"></textarea>
+<input id="cmd" placeholder="Command name, e.g. price"><textarea id="rep" rows="4" placeholder="Reply the bot sends"></textarea>
 <textarea id="links" rows="3" placeholder="Link buttons, one per line: Title | https://example.com"></textarea>
 <label>Image or PDF (optional, up to 2 MB)<input id="up" type="file" accept="image/jpeg,image/png,application/pdf"></label>
 <button id="save">Save command</button><p id="msg" aria-live="polite" style="position:sticky;bottom:0;background:var(--bg)"></p><ul id="list"></ul>
@@ -27,9 +27,9 @@ async function show() {
   const items = await api('GET');
   list.replaceChildren(...items.map((c) => {
     const li = document.createElement('li'), text = document.createElement('pre');
-    text.textContent = `!${c.name}${c.builtin ? ' (built in)' : ''}${c.file ? ' 📎' : ''}\n${c.reply || c.about}`;
+    text.textContent = `${c.name}${c.builtin ? ' (built in)' : ''}${c.file ? ' 📎' : ''}\n${c.reply || c.about}`;
     li.append(text, button('Edit', () => { editing = c.builtin ? '' : c.name; hadFile = c.file; links.value = c.links; cmd.value = c.name; rep.value = c.reply; rep.focus(); }));
-    if (!c.builtin || c.reply) li.append(button(c.builtin ? 'Reset' : 'Delete', () => confirm(`${c.builtin ? 'Reset' : 'Delete'} !${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
+    if (!c.builtin || c.reply) li.append(button(c.builtin ? 'Reset' : 'Delete', () => confirm(`${c.builtin ? 'Reset' : 'Delete'} ${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
     return li;
   }));
   if (!items.length) msg.textContent = 'No commands yet. Add one above.';

@@ -5,13 +5,13 @@ h1{font-size:2rem;margin:0 0 1rem}input,textarea,button{font:inherit;width:100%;
 button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font-size:2.5rem;letter-spacing:.2em;text-align:center}li button{width:auto;margin-right:.5rem}pre{white-space:pre-wrap}</style>
 <title>Pair STACY XMD</title><h1>Pair STACY XMD</h1>
 <p>On the owner’s phone open WhatsApp, Linked devices, Link a device, Link with phone number. Then enter the code.</p>
-<button id="go">Get pairing code</button><p id="code" aria-live="polite"></p><p id="msg"></p>
+<input id="pw" type="password" placeholder="Admin password"><button id="go">Get pairing code</button><p id="code" aria-live="polite"></p><p id="msg"></p>
 <a href="/commands">Manage commands</a>
 <script>
 go.onclick = async () => {
   go.disabled = true; msg.textContent = ''; code.textContent = '';
   try {
-    const d = await (await fetch('/api/pair', { method: 'POST' })).json();
+    const d = await (await fetch('/api/pair', { method: 'POST', headers: { 'x-password': pw.value } })).json();
     code.textContent = d.code || ''; msg.textContent = d.error || '';
   } catch { msg.textContent = 'Could not reach the server.'; }
   go.disabled = false;

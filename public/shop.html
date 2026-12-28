@@ -16,7 +16,7 @@ async function api(data) {
   const r = await fetch('/api/shop', { method: data ? 'POST' : 'GET', headers: { 'x-password': $('pw').value }, body: data && JSON.stringify(data) });
   const d = await r.json();
   if (!r.ok) throw new Error(d.error);
-  $('dash').textContent = `${d.online ? 'Online' : 'Offline'}, up ${d.uptime} min\nToday: ${d.today.count || 0} payments, KES ${d.today.total || 0}\nTop: ${d.top.map(([n, c]) => `!${n} (${c})`).join(', ') || 'none yet'}`;
+  $('dash').textContent = `${d.online ? 'Online' : 'Offline'}, up ${d.uptime} min\nToday: ${d.today.count || 0} payments, KES ${d.today.total || 0}\nTop: ${d.top.map(([n, c]) => `${n} (${c})`).join(', ') || 'none yet'}`;
   for (const f of texts) $(f).value = d.settings[f];
   $('antilink').checked = d.settings.antilink === '1';
   $('list').replaceChildren(...d.products.map((p) => {
