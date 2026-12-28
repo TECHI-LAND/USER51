@@ -6,9 +6,15 @@ button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font
 <title>STACY XMD commands</title><h1>Commands</h1>
 <input id="pw" type="password" placeholder="Admin password"><button id="load">Show commands</button>
 <input id="cmd" placeholder="Command name, without !"><textarea id="rep" rows="4" placeholder="Reply the bot sends"></textarea>
-<button id="save">Save command</button><p id="msg" aria-live="polite"></p><ul id="list"></ul><a href="/">Pairing page</a>
+<textarea id="links" rows="3" placeholder="Link buttons, one per line: Title | https://example.com"></textarea>
+<label>Image or PDF (optional, up to 2 MB)<input id="up" type="file" accept="image/jpeg,image/png,application/pdf"></label>
+<button id="save">Save command</button><p id="msg" aria-live="polite" style="position:sticky;bottom:0;background:var(--bg)"></p><ul id="list"></ul>
+<h2>Auto replies</h2><input id="word" placeholder="Word or phrase, e.g. price"><textarea id="ans" rows="3" placeholder="Reply (leave empty to delete)"></textarea><button id="addauto">Save auto reply</button><ul id="autos"></ul>
+<h2>M-Pesa</h2><input id="key" type="password" placeholder="TECHLAND API key (tl_live_…)" autocomplete="off"><p id="hint"></p><button id="savekey">Save API key</button>
+<h2>Access</h2><label><input id="only" type="checkbox" style="width:auto"> Only I can use commands</label>
+<p><a href="/shop">Shop and dashboard</a> · <a href="/">Pairing page</a></p>
 <script>
-let editing = '';
+let editing = '', hadFile = false;
 async function api(method, data) {
   const r = await fetch('/api/commands', { method, headers: { 'x-password': pw.value }, body: data && JSON.stringify(data) });
   const d = await r.json();
@@ -21,19 +27,37 @@ async function show() {
   const items = await api('GET');
   list.replaceChildren(...items.map((c) => {
     const li = document.createElement('li'), text = document.createElement('pre');
-    text.textContent = `!${c.name}${c.builtin ? ' (built in)' : ''}\n${c.reply || c.about}`;
-    li.append(text, button('Edit', () => { editing = c.builtin ? '' : c.name; cmd.value = c.name; rep.value = c.reply; rep.focus(); }));
+    text.textContent = `!${c.name}${c.builtin ? ' (built in)' : ''}${c.file ? ' 📎' : ''}\n${c.reply || c.about}`;
+    li.append(text, button('Edit', () => { editing = c.builtin ? '' : c.name; hadFile = c.file; links.value = c.links; cmd.value = c.name; rep.value = c.reply; rep.focus(); }));
     if (!c.builtin || c.reply) li.append(button(c.builtin ? 'Reset' : 'Delete', () => confirm(`${c.builtin ? 'Reset' : 'Delete'} !${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
     return li;
   }));
   if (!items.length) msg.textContent = 'No commands yet. Add one above.';
 }
-load.onclick = () => attempt(show);
+async function extras(data) {
+  const r = await fetch('/api/extras', { method: data ? 'POST' : 'GET', headers: { 'x-password': pw.value }, body: data && JSON.stringify(data) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  only.checked = d.ownerOnly;
+  hint.textContent = d.keyHint ? `Saved key ends ${d.keyHint}` : 'No key saved yet.';
+  autos.replaceChildren(...Object.entries(d.auto).map(([w, t]) => {
+    const li = document.createElement('li');
+    li.textContent = `${w}: ${t} `;
+    li.append(button('Edit', () => { word.value = w; ans.value = t; }));
+    return li;
+  }));
+}
+load.onclick = () => attempt(async () => { await show(); await extras(); });
+addauto.onclick = () => attempt(async () => { await extras({ word: word.value, reply: ans.value }); word.value = ans.value = ''; msg.textContent = 'Saved.'; });
+savekey.onclick = () => attempt(async () => { await extras({ apiKey: key.value }); key.value = ''; msg.textContent = 'API key saved.'; });
+only.onchange = () => attempt(() => extras({ ownerOnly: only.checked }));
 save.onclick = () => attempt(async () => {
-  const name = cmd.value.trim().toLowerCase();
-  await api('POST', { name, reply: rep.value });
-  if (editing && editing !== name) await api('DELETE', { name: editing });
-  editing = ''; cmd.value = ''; rep.value = '';
+  const name = cmd.value.trim().toLowerCase(), f = up.files[0];
+  if (f && f.size > 2000000) throw new Error('File is over 2 MB.');
+  const file = f && await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok({ fileName: f.name, mimetype: f.type, data: r.result.split(',')[1] }); r.onerror = no; r.readAsDataURL(f); });
+  await api('POST', { name, reply: rep.value, file, from: editing, hasFile: hadFile, links: links.value });
+  links.value = '';
+  editing = ''; hadFile = false; cmd.value = rep.value = up.value = '';
   await show(); msg.textContent = 'Command saved.';
 });
 </script>

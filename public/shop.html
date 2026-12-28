@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f0fa,#1a1430);--fg:light-dark(#1a1430,#f3f0fa);--a:#7a3cff}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}
+h1{font-size:2rem;margin:0 0 1rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.75rem;margin:.3rem 0;border-radius:.5rem;border:1px solid var(--a)}
+button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font-size:2.5rem;letter-spacing:.2em;text-align:center}li button{width:auto;margin-right:.5rem}pre{white-space:pre-wrap}</style>
+<title>STACY XMD shop</title><h1>Shop and dashboard</h1>
+<input id="pw" type="password" placeholder="Admin password"><button id="load">Open</button><p id="msg" aria-live="polite"></p><pre id="dash"></pre>
+<h2>Items</h2><input id="id" placeholder="Code, e.g. cake1"><input id="name" placeholder="Item name"><input id="price" type="number" placeholder="Price in KES"><label>Photo (up to 1 MB)<input id="photo" type="file" accept="image/jpeg,image/png"></label><button id="add">Save item</button><ul id="list"></ul>
+<h2>Messages</h2><textarea id="welcome" placeholder="Welcome for new chats (empty = off)"></textarea><textarea id="away" placeholder="Away message (empty = off)"></textarea><input id="open" type="number" min="0" max="23" placeholder="Opening hour, e.g. 8"><input id="close" type="number" min="1" max="24" placeholder="Closing hour, e.g. 18">
+<h2>Groups</h2><textarea id="groupwelcome" placeholder="Greeting for new members (empty = off)"></textarea><label><input id="antilink" type="checkbox" style="width:auto"> Delete links from non-admins</label>
+<button id="save">Save messages and groups</button><a href="/commands">Commands</a>
+<script>
+const $ = (i) => document.getElementById(i);
+const texts = ['welcome', 'away', 'open', 'close', 'groupwelcome'];
+async function api(data) {
+  const r = await fetch('/api/shop', { method: data ? 'POST' : 'GET', headers: { 'x-password': $('pw').value }, body: data && JSON.stringify(data) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  $('dash').textContent = `${d.online ? 'Online' : 'Offline'}, up ${d.uptime} min\nToday: ${d.today.count || 0} payments, KES ${d.today.total || 0}\nTop: ${d.top.map(([n, c]) => `!${n} (${c})`).join(', ') || 'none yet'}`;
+  for (const f of texts) $(f).value = d.settings[f];
+  $('antilink').checked = d.settings.antilink === '1';
+  $('list').replaceChildren(...d.products.map((p) => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    li.textContent = `${p.id}: ${p.name}, KES ${p.price} `;
+    b.textContent = 'Delete';
+    b.onclick = () => confirm(`Delete ${p.name}?`) && run(() => api({ remove: p.id }));
+    li.onclick = (e) => { if (e.target === li) { $('id').value = p.id; $('name').value = p.name; $('price').value = p.price; } };
+    li.append(b);
+    return li;
+  }));
+}
+const run = async (fn, done = '') => { $('msg').textContent = ''; try { await fn(); $('msg').textContent = done; } catch (e) { $('msg').textContent = e.message; } };
+$('load').onclick = () => run(() => api());
+$('add').onclick = () => run(async () => {
+  const f = $('photo').files[0];
+  if (f && f.size > 1000000) throw new Error('Photo is over 1 MB.');
+  const photo = f && await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.readAsDataURL(f); });
+  await api({ product: { id: $('id').value.trim().toLowerCase(), name: $('name').value.trim(), price: $('price').value, photo } });
+  $('photo').value = '';
+}, 'Item saved.');
+$('save').onclick = () => run(() => api({ settings: { ...Object.fromEntries(texts.map((f) => [f, $(f).value])), antilink: $('antilink').checked ? '1' : '' } }), 'Saved.');
+</script>
