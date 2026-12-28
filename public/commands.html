@@ -21,10 +21,9 @@ async function show() {
   const items = await api('GET');
   list.replaceChildren(...items.map((c) => {
     const li = document.createElement('li'), text = document.createElement('pre');
-    text.textContent = `!${c.name}\n${c.reply}`;
-    li.append(text,
-      button('Edit', () => { editing = c.name; cmd.value = c.name; rep.value = c.reply; cmd.focus(); }),
-      button('Delete', () => confirm(`Delete !${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
+    text.textContent = `!${c.name}${c.builtin ? ' (built in)' : ''}\n${c.reply || c.about}`;
+    li.append(text, button('Edit', () => { editing = c.builtin ? '' : c.name; cmd.value = c.name; rep.value = c.reply; rep.focus(); }));
+    if (!c.builtin || c.reply) li.append(button(c.builtin ? 'Reset' : 'Delete', () => confirm(`${c.builtin ? 'Reset' : 'Delete'} !${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
     return li;
   }));
   if (!items.length) msg.textContent = 'No commands yet. Add one above.';
