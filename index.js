@@ -1,4 +1,5 @@
 import http from 'node:http';
+import pino from 'pino';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import makeWASocket, { DisconnectReason, sendButtons, sendList, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
@@ -7,11 +8,17 @@ import { redis, useUpstashAuth } from './store.js';
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
 const PASSWORD = process.env.ADMIN_PASSWORD || '';
 const CMDS = 'stacy:commands';
+const sent = new Set(); // ids of the bot's own replies, to prevent loops
+const track = (r) => { const id = r?.key?.id || r?.id; if (id) sent.add(id); if (sent.size > 500) sent.delete(sent.values().next().value); return r; };
 let sock, auth, ready = false, online = false;
 
 async function start() {
   auth = await useUpstashAuth();
-  sock = makeWASocket({ auth: auth.state });
+  sock = makeWASocket({
+    auth: auth.state,
+    logger: pino({ level: 'error' }),
+    shouldIgnoreJid: (jid) => jid === 'status@broadcast',
+  });
   sock.ev.on('creds.update', () => auth.saveCreds().catch(console.error));
 
   sock.ev.on('connection.update', async ({ connection, qr, lastDisconnect }) => {
@@ -27,9 +34,11 @@ async function start() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
     for (const msg of messages) {
-      if (msg.key.fromMe || !msg.message) continue;
+      const fresh = Date.now() / 1000 - Number(msg.messageTimestamp) < 60;
+      if (type !== 'notify' && !(msg.key.fromMe && fresh)) continue;
+      if (sent.has(msg.key.id)) continue;
+      if (!msg.message) continue;
       const tapped = getButtonReplyId(msg.message) || getListReplyId(msg.message);
       const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
       if (!tapped && !text.startsWith('!')) continue;
@@ -38,31 +47,31 @@ async function start() {
         const name = tapped || text.slice(1).trim().split(/\s+/)[0].toLowerCase();
         if (name === 'menu') { await sendMenu(jid); continue; }
         const reply = await redis('HGET', CMDS, name);
-        if (reply) await sock.sendMessage(jid, { text: reply }, { quoted: msg });
+        if (reply) track(await sock.sendMessage(jid, { text: reply }, { quoted: msg }));
       } catch (err) { console.error(err); }
     }
   });
 }
 async function sendMenu(jid) {
   const names = (await redis('HKEYS', CMDS)).sort();
-  if (!names.length) return sock.sendMessage(jid, { text: 'No commands yet.' });
+  if (!names.length) return track(await sock.sendMessage(jid, { text: 'No commands yet.' }));
   try {
     if (names.length <= 3) {
-      return await sendButtons(sock, jid, {
+      return track(await sendButtons(sock, jid, {
         text: '*STACY XMD*\nTap a command',
         buttons: names.map((n) => ({ id: n, displayText: `!${n}` })),
-      });
+      }));
     }
     for (let i = 0; i < names.length; i += 10) {
-      await sendList(sock, jid, {
+      track(await sendList(sock, jid, {
         text: '*STACY XMD*\nChoose a command',
         buttonText: 'Open menu',
         sections: [{ title: 'Commands', rows: names.slice(i, i + 10).map((n) => ({ id: n, title: `!${n}`.slice(0, 24) })) }],
-      });
+      }));
     }
   } catch (err) {
     console.error(err);
-    await sock.sendMessage(jid, { text: names.map((n) => `!${n}`).join('\n') });
+    track(await sock.sendMessage(jid, { text: 'Commands:\n' + names.map((n) => `!${n}`).join('\n') }));
   }
 }
 const run = () => start().catch((e) => { console.error(e); setTimeout(run, 5000); });
