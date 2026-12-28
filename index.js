@@ -2,12 +2,12 @@ import http from 'node:http';
 import pino from 'pino';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
-import makeWASocket, { DisconnectReason, sendButtons, sendList, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
-import { redis, useUpstashAuth } from './store.js';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
+import { useUpstashAuth } from './store.js';
+import { seed, listCommands, answer, saveCommand, removeCommand } from './commands.js';
 
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
 const PASSWORD = process.env.ADMIN_PASSWORD || '';
-const CMDS = 'stacy:commands';
 const sent = new Set(); // ids of the bot's own replies, to prevent loops
 const track = (r) => { const id = r?.key?.id || r?.id; if (id) sent.add(id); if (sent.size > 500) sent.delete(sent.values().next().value); return r; };
 let sock, auth, ready = false, online = false;
@@ -25,6 +25,7 @@ async function start() {
     if (qr) ready = true;
     if (connection === 'open') { online = true; console.log('STACY XMD is online'); }
     if (connection === 'close') {
+      console.log('Connection closed, code', lastDisconnect?.error?.output?.statusCode);
       online = ready = false;
       if (lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut) {
         await auth.clear().catch(console.error);
@@ -38,40 +39,42 @@ async function start() {
       const fresh = Date.now() / 1000 - Number(msg.messageTimestamp) < 60;
       if (type !== 'notify' && !(msg.key.fromMe && fresh)) continue;
       if (sent.has(msg.key.id)) continue;
-      if (!msg.message) continue;
-      const tapped = getButtonReplyId(msg.message) || getListReplyId(msg.message);
-      const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
+      const content = normalizeMessageContent(msg.message);
+      if (!content) continue;
+      const tapped = getButtonReplyId(content) || getListReplyId(content);
+      const text = (content.conversation || content.extendedTextMessage?.text || '').trim();
       if (!tapped && !text.startsWith('!')) continue;
+      const jid = msg.key.remoteJid;
       try {
-        const jid = msg.key.remoteJid;
-        const name = tapped || text.slice(1).trim().split(/\s+/)[0].toLowerCase();
+        const [first = '', ...rest] = (tapped || text.slice(1)).trim().split(/\s+/);
+        const name = first.toLowerCase();
+        if (!/^[a-z0-9_-]{1,30}$/.test(name)) continue;
+        console.log('Command received:', name);
         if (name === 'menu') { await sendMenu(jid); continue; }
-        const reply = await redis('HGET', CMDS, name);
+        const reply = await answer(name, rest.join(' '))
+          ?? (msg.key.fromMe ? `No command !${name}. Send !menu.` : null);
         if (reply) track(await sock.sendMessage(jid, { text: reply }, { quoted: msg }));
-      } catch (err) { console.error(err); }
+      } catch (err) {
+        console.error('Command failed:', err);
+      }
     }
   });
 }
 async function sendMenu(jid) {
-  const names = (await redis('HKEYS', CMDS)).sort();
-  if (!names.length) return track(await sock.sendMessage(jid, { text: 'No commands yet.' }));
+  const names = (await listCommands()).map((c) => c.name).filter((n) => n !== 'menu');
+  const title = await answer('menu');
+  // Plain text first: it shows even when WhatsApp hides buttons
+  track(await sock.sendMessage(jid, { text: `${title}\n${names.map((n) => `!${n}`).join('\n')}` }));
   try {
-    if (names.length <= 3) {
-      return track(await sendButtons(sock, jid, {
-        text: '*STACY XMD*\nTap a command',
-        buttons: names.map((n) => ({ id: n, displayText: `!${n}` })),
-      }));
-    }
     for (let i = 0; i < names.length; i += 10) {
       track(await sendList(sock, jid, {
-        text: '*STACY XMD*\nChoose a command',
+        text: 'Or tap to choose',
         buttonText: 'Open menu',
         sections: [{ title: 'Commands', rows: names.slice(i, i + 10).map((n) => ({ id: n, title: `!${n}`.slice(0, 24) })) }],
       }));
     }
   } catch (err) {
-    console.error(err);
-    track(await sock.sendMessage(jid, { text: 'Commands:\n' + names.map((n) => `!${n}`).join('\n') }));
+    console.error('Buttons failed:', err);
   }
 }
 const run = () => start().catch((e) => { console.error(e); setTimeout(run, 5000); });
@@ -112,18 +115,13 @@ http.createServer(async (req, res) => {
     }
     if (path === '/api/commands') {
       if (!allowed(req)) return send(res, 401, { error: 'Wrong password, or ADMIN_PASSWORD is not set.' });
-      if (req.method === 'GET') {
-        const flat = await redis('HGETALL', CMDS);
-        const list = [];
-        for (let i = 0; i < flat.length; i += 2) list.push({ name: flat[i], reply: flat[i + 1] });
-        return send(res, 200, list);
-      }
+      if (req.method === 'GET') return send(res, 200, await listCommands());
       const { name = '', reply = '' } = await body(req);
-      if (!/^[a-z0-9_-]{1,30}$/.test(name) || name === 'menu') {
-        return send(res, 400, { error: 'Use letters, numbers, - or _ (not "menu").' });
+      if (!/^[a-z0-9_-]{1,30}$/.test(name)) {
+        return send(res, 400, { error: 'Use letters, numbers, - or _.' });
       }
-      if (req.method === 'DELETE') await redis('HDEL', CMDS, name);
-      else if (req.method === 'POST' && reply.trim()) await redis('HSET', CMDS, name, reply);
+      if (req.method === 'DELETE') await removeCommand(name);
+      else if (req.method === 'POST' && reply.trim()) await saveCommand(name, reply);
       else return send(res, 400, { error: 'Write a reply first.' });
       return send(res, 200, { ok: true });
     }
@@ -134,4 +132,4 @@ http.createServer(async (req, res) => {
   }
 }).listen(process.env.PORT || 3000);
 
-run();
+seed().catch(console.error).finally(run);
