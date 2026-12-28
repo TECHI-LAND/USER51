@@ -1,0 +1,195 @@
+import { redis } from './store.js';
+import { ctx, hash, isOwner, phoneOf, staff } from './extras.js';
+
+const TZ = process.env.TIME_ZONE || 'Africa/Nairobi';
+const get = (f) => redis('HGET', 'stacy:settings', f);
+const stamp = (ms = Date.now()) => new Date(ms).toLocaleString('sv-SE', { timeZone: TZ }).slice(0, 16);
+const intl = (n = '') => n.replace(/\D/g, '').replace(/^0(?=\d{9}$)/, '254').replace(/^(?=[17]\d{8}$)/, '254');
+const recent = new Map();
+// True when "key" already happened "max" times within the window
+function tooMany(key, max, ms) {
+  const times = (recent.get(key) || []).filter((t) => Date.now() - t < ms);
+  if (times.length >= max) return true;
+  recent.set(key, [...times, Date.now()]);
+  return false;
+}
+export function warnOwner(problem) {
+  console.error(problem);
+  if (!tooMany('error', 1, 600000)) ctx.alert?.(`⚠️ Bot problem: ${problem}`)?.catch(console.error);
+}
+export async function loadStaff() {
+  for (const n of Object.keys(await hash('stacy:staff'))) staff.add(n);
+}
+const isAdmin = async (jid, sender) => (await ctx.sock.groupMetadata(jid)).participants
+  .some((p) => p.admin && (p.id === sender || p.lid === sender));
+
+// Buttons are an extra: the typed command still works if WhatsApp hides them
+export const choose = (jid, text, rows) => ctx.list(jid, rows.slice(0, 10).map(([id, title]) => ({ id, title })), text, 'Choose')
+  .catch((e) => console.error('Buttons failed:', e));
+
+// Returns true when the message must be ignored
+export async function gate(msg, text) {
+  if (isOwner(msg.key)) return false;
+  const jid = msg.key.remoteJid, sender = msg.key.participant || jid;
+  const phone = phoneOf(msg.key);
+  if (phone && await redis('HGET', 'stacy:blocked', phone)) return true;
+  if ((await get('botPaused')) === '1') return true;
+  if (jid.endsWith('@g.us') && text) {
+    const low = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+    const banned = ((await get('banned')) || '').toLowerCase().split(',').map((w) => w.trim()).filter(Boolean);
+    const link = (await get('antilink')) === '1' && /(https?:\/\/|www\.|chat\.whatsapp\.com)/i.test(text);
+    if ((link || banned.some((w) => low.includes(` ${w} `))) && !(await isAdmin(jid, sender))) {
+      await ctx.sock.sendMessage(jid, { delete: msg.key });
+      const n = await redis('HINCRBY', 'stacy:warnings', `${jid}|${sender}`, 1);
+      await ctx.send(jid, { text: `@${sender.split('@')[0]} warning ${Math.min(n, 3)} of 3.`, mentions: [sender] });
+      if (n >= 3) {
+        await ctx.sock.groupParticipantsUpdate(jid, [sender], 'remove');
+        await redis('HDEL', 'stacy:warnings', `${jid}|${sender}`);
+      }
+      return true;
+    }
+  }
+  return tooMany(`flood|${sender}`, 30, 60000);
+}
+
+export async function featureCommand(msg, text, say) {
+  const [first = '', ...args] = text.trim().split(/\s+/);
+  const name = first.toLowerCase(), jid = msg.key.remoteJid, owner = isOwner(msg.key);
+  if (owner && !args.length && (name === 'pausebot' || name === 'resumebot')) {
+    await redis('HSET', 'stacy:settings', 'botPaused', name === 'pausebot' ? '1' : '0');
+    await say({ text: name === 'pausebot' ? 'Bot paused for customers.' : 'Bot is on.' });
+    return true;
+  }
+  if (owner && args.length === 1 && /^(block|unblock|addstaff|delstaff)$/.test(name)) {
+    const number = intl(args[0]);
+    if (number.length < 9) return false;
+    const isStaffChange = name.endsWith('staff');
+    // Only the main owner manages staff
+    if (isStaffChange && !msg.key.fromMe && phoneOf(msg.key) !== intl(process.env.OWNER_NUMBER)) return true;
+    const key = isStaffChange ? 'stacy:staff' : 'stacy:blocked';
+    const add = name === 'block' || name === 'addstaff';
+    await redis(add ? 'HSET' : 'HDEL', key, number, ...(add ? ['1'] : []));
+    if (isStaffChange) add ? staff.add(number) : staff.delete(number);
+    await say({ text: `${name}: ${number} saved.` });
+    return true;
+  }
+  if (name === 'panel' && !args.length && owner) {
+    await say({ text: 'Owner: pausebot, resumebot, bookings, payments. Also: block, unblock, addstaff, delstaff + number.' });
+    await choose(jid, 'Owner controls', ['pausebot', 'resumebot', 'bookings', 'payments'].map((c) => [c, c]));
+    return true;
+  }
+  if (name === 'delivered' && args.length === 1 && owner) {
+    await saveAdmin({ delivered: args[0] });
+    await say({ text: 'Marked as delivered.' });
+    return true;
+  }
+  if (name === 'tagall' && jid.endsWith('@g.us')) {
+    if (!owner && !(await isAdmin(jid, msg.key.participant))) return true;
+    const people = (await ctx.sock.groupMetadata(jid)).participants.map((p) => p.id);
+    await say({ text: `${args.join(' ') || 'Attention'}\n${people.map((p) => '@' + p.split('@')[0]).join(' ')}`, mentions: people });
+    return true;
+  }
+  const booking = name === 'book' && (!args.length || /^\d{4}-/.test(args[0]));
+  if (!booking && !(name === 'unbook' && !args.length) && !(name === 'bookings' && !args.length)) return false;
+  if (!owner && (await get('ownerOnly')) === '1') return true;
+  const all = Object.entries(await hash('stacy:bookings')).map(([when, v]) => ({ when, ...JSON.parse(v) }))
+    .filter((b) => b.when > stamp()).sort((a, b) => a.when.localeCompare(b.when));
+  const mine = all.filter((b) => b.jid === jid);
+  if (name === 'bookings') {
+    const list = owner ? all : mine;
+    await say({ text: list.map((b) => `${b.when}${owner ? ` - ${b.phone || 'chat'}` : ''}`).join('\n') || 'No bookings.' });
+  } else if (name === 'unbook') {
+    for (const b of mine) await redis('HDEL', 'stacy:bookings', b.when);
+    await say({ text: mine.length ? 'Your bookings are cancelled.' : 'You have no bookings.' });
+  } else {
+    const [date, time = ''] = args;
+    if (!date) { // step 1: pick a day
+      await say({ text: 'Pick a day below, or send: book YYYY-MM-DD HH:MM' });
+      await choose(jid, 'Choose a day', Array.from({ length: 7 }, (_, i) => stamp(Date.now() + i * 86400000).slice(0, 10)).map((d) => [`book ${d}`, d]));
+      return true;
+    }
+    if (!time) { // step 2: pick a free hour
+      const [from, to] = [Number((await get('open')) || 8), Number((await get('close')) || 18)];
+      const taken = new Set(all.map((b) => b.when));
+      const free = Array.from({ length: 24 }, (_, h) => h)
+        .filter((h) => (from <= to ? h >= from && h < to : h >= from || h < to))
+        .map((h) => `${date} ${String(h).padStart(2, '0')}:00`)
+        .filter((w) => w > stamp() && !taken.has(w));
+      if (!free.length) { await say({ text: 'No free times that day. Send book to pick another.' }); return true; }
+      for (let i = 0; i < free.length; i += 10) await choose(jid, 'Choose a time', free.slice(i, i + 10).map((w) => [`book ${w}`, w.slice(11)]));
+      await say({ text: `Or send: book ${date} HH:MM` });
+      return true;
+    }
+    const when = `${date} ${time}`, check = new Date(`${date}T${time}:00Z`);
+    const [open, close, hour] = [await get('open'), await get('close'), Number(time.slice(0, 2))];
+    const closed = open && close && (Number(open) <= Number(close) ? hour < open || hour >= close : hour >= close && hour < open);
+    let reply;
+    if (isNaN(check) || check.toISOString().slice(0, 16) !== `${date}T${time}` || when <= stamp()) reply = 'To book, send: book YYYY-MM-DD HH:MM (a future time), e.g. book 2027-01-05 14:00';
+    else if (closed) reply = `We are open from ${open}:00 to ${close}:00.`;
+    else if (mine.length >= 2) reply = 'You already have 2 bookings. Send unbook to cancel them.';
+    else if (!(await redis('HSETNX', 'stacy:bookings', when, JSON.stringify({ jid, phone: phoneOf(msg.key) })))) reply = 'That time is taken. Try another.';
+    else { reply = `✅ Booked for ${when}.`; await ctx.alert(`📅 New booking ${when}: ${phoneOf(msg.key) || 'see chat'}`); }
+    await say({ text: reply });
+    if (reply.startsWith('✅')) await choose(jid, 'Manage booking', [['bookings', 'My bookings'], ['unbook', 'Cancel booking']]);
+  }
+  return true;
+}
+
+// Sends a reminder about an hour before each booking
+export async function remind() {
+  for (const [when, v] of Object.entries(await hash('stacy:bookings'))) {
+    const b = JSON.parse(v);
+    if (b.reminded || when <= stamp() || when > stamp(Date.now() + 3600000)) continue;
+    await ctx.send(b.jid, { text: `⏰ Reminder: your booking is at ${when}.` });
+    await redis('HSET', 'stacy:bookings', when, JSON.stringify({ ...b, reminded: true }));
+  }
+}
+
+const history = new Map();
+export async function aiReply(msg, text, say, handover) {
+  const s = await hash('stacy:settings'), jid = msg.key.remoteJid;
+  if (s.aiOn !== '1' || !s.aiKey || tooMany(`ai|${jid}`, 20, 3600000)) return;
+  const past = history.get(jid) || [], ask = { role: 'user', content: text.slice(0, 1000) };
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s.aiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: s.aiModel || 'openai/gpt-oss-120b', messages: [
+        { role: 'system', content: `You answer customers of a business on WhatsApp, briefly. Use only these facts:\n${s.aiInfo || '(none)'}\nNever confirm payments, orders or bookings. If the facts do not answer the question, reply with exactly HANDOVER.` },
+        ...past, ask] }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await res.json();
+    const answer = data.choices?.[0]?.message?.content?.trim();
+    if (!answer) throw new Error(data.error?.message || 'Empty AI reply');
+    if (answer.includes('HANDOVER')) return handover();
+    history.set(jid, [...past, ask, { role: 'assistant', content: answer }].slice(-6));
+    return say({ text: answer });
+  } catch (err) { warnOwner(`AI: ${err.message}`); }
+}
+
+const PUBLIC = ['aiModel', 'aiInfo', 'aiOn', 'banned'];
+export async function getAdmin() {
+  const s = await hash('stacy:settings');
+  const rows = async (key, field) => Object.entries(await hash(key)).map(([k, v]) => ({ [field]: k, ...JSON.parse(v) }));
+  return {
+    ...Object.fromEntries(PUBLIC.map((f) => [f, s[f] || ''])),
+    keyHint: s.aiKey ? `…${s.aiKey.slice(-4)}` : '',
+    orders: (await rows('stacy:orders', 'id')).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50),
+    bookings: (await rows('stacy:bookings', 'when')).filter((b) => b.when > stamp()),
+  };
+}
+export async function saveAdmin({ settings = {}, aiKey, delivered }) {
+  for (const f of PUBLIC) if (typeof settings[f] === 'string') await redis('HSET', 'stacy:settings', f, settings[f].trim());
+  if (aiKey) await redis('HSET', 'stacy:settings', 'aiKey', aiKey.trim());
+  const order = delivered && await redis('HGET', 'stacy:orders', delivered);
+  if (order) await redis('HSET', 'stacy:orders', delivered, JSON.stringify({ ...JSON.parse(order), delivered: true }));
+}
+// Everything you typed in, without API keys or the WhatsApp session
+export async function backup() {
+  const out = {};
+  for (const k of ['commands', 'files', 'links', 'products', 'auto', 'orders', 'bookings', 'settings']) out[k] = await hash(`stacy:${k}`);
+  delete out.settings.apiKey; delete out.settings.aiKey;
+  return out;
+}
+export const saveOrder = (id, order) => redis('HSETNX', 'stacy:orders', String(id), JSON.stringify({ ...order, at: stamp() }));

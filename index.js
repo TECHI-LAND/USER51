@@ -6,6 +6,7 @@ import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, s
 import { useUpstashAuth } from './store.js';
 import { seed, listCommands, answer, writeCommand, removeCommand, parseCommand } from './commands.js';
 import { shopCommand, numberReply, handleChat, groupJoin, getShop, saveShop } from './shop.js';
+import { gate, featureCommand, loadStaff, remind, warnOwner, getAdmin, saveAdmin, backup } from './features.js';
 import { ctx, sendLinks, runCommand, isOwner, getExtras, setExtras, resumePayments } from './extras.js';
 
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
@@ -31,7 +32,7 @@ async function start() {
   ctx.alert = async (text) => OWNER && send(`${OWNER}@s.whatsapp.net`, { text });
   ctx.send = send;
   ctx.links = async (jid, text, buttons) => track(await sendUrlButtons(sock, jid, { text, buttons }));
-  ctx.list = async (jid, rows) => track(await sendList(sock, jid, { text: 'Tap to buy', buttonText: 'Choose item', sections: [{ title: 'Items', rows }] }));
+  ctx.list = async (jid, rows, text = 'Tap to buy', buttonText = 'Choose item') => track(await sendList(sock, jid, { text, buttonText, sections: [{ title: 'Options', rows }] }));
   sock.ev.on('group-participants.update', (u) => groupJoin(u).catch(console.error));
   sock.ev.on('creds.update', () => auth.saveCreds().catch(console.error));
 
@@ -60,7 +61,9 @@ async function start() {
       const jid = msg.key.remoteJid;
       const say = (out) => send(jid, out, { quoted: msg });
       try {
-        if (!tapped && await numberReply(msg, text, say)) continue;
+        if (await gate(msg, text)) continue;
+        if (await featureCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
+        if ((!tapped || tapped === 'cancel') && await numberReply(msg, tapped || text, say)) continue;
         const command = tapped ? { name: tapped.toLowerCase(), args: [] } : await parseCommand(text);
         // In owner-only mode, other people's words are treated as normal chat
         const blocked = command && command.name !== 'agent' && !isOwner(msg.key) && (await getExtras()).ownerOnly;
@@ -132,7 +135,7 @@ async function body(req, limit = 10000) {
   return JSON.parse(raw || '{}');
 }
 
-const pages = { '/': 'pair.html', '/commands': 'commands.html', '/shop': 'shop.html' };
+const pages = { '/': 'pair.html', '/commands': 'commands.html', '/shop': 'shop.html', '/admin': 'admin.html' };
 
 http.createServer(async (req, res) => {
   try {
@@ -149,6 +152,12 @@ http.createServer(async (req, res) => {
       if (!OWNER) return json(res, 500, { error: 'Set OWNER_NUMBER on the server.' });
       if (!ready) return json(res, 503, { error: 'Still starting. Try again in a few seconds.' });
       return json(res, 200, { code: await sock.requestPairingCode(OWNER) });
+    }
+    if (path === '/api/admin') {
+      if (!allowed(req)) return json(res, 401, { error: 'Wrong password.' });
+      if (req.method === 'POST') await saveAdmin(await body(req, 20000));
+      else if (req.url.endsWith('?backup')) return json(res, 200, await backup());
+      return json(res, 200, await getAdmin());
     }
     if (path === '/api/shop') {
       if (!allowed(req)) return json(res, 401, { error: 'Wrong password.' });
@@ -167,7 +176,7 @@ http.createServer(async (req, res) => {
       const { name = '', reply = '', file } = data;
       if (!/^[a-z0-9_-]{1,30}$/.test(name)) return json(res, 400, { error: 'Use letters, numbers, - or _.' });
       if (req.method === 'DELETE') await removeCommand(name);
-      else if (['pay', 'payments', 'receipt', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
+      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
       else if (req.method === 'POST' && (reply.trim() || file || data.hasFile || data.links?.trim())) {
         try { await writeCommand(data); } catch { return json(res, 400, { error: 'Links: up to 3 lines like Title | https://example.com' }); }
       }
@@ -181,4 +190,6 @@ http.createServer(async (req, res) => {
   }
 }).listen(process.env.PORT || 3000);
 
-seed().catch(console.error).finally(run);
+process.on('unhandledRejection', (e) => warnOwner(e?.message || String(e)));
+setInterval(() => online && remind().catch((e) => warnOwner(e.message)), 60000);
+seed().then(loadStaff).catch(console.error).finally(run);

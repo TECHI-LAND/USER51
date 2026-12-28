@@ -1,5 +1,6 @@
 import { redis } from './store.js';
 import { answer } from './commands.js';
+import { saveOrder, warnOwner, choose } from './features.js';
 
 const API = 'https://techland-stk.vercel.app/api/v1/payments';
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
@@ -14,9 +15,10 @@ export const hash = async (key) => {
   return out;
 };
 // WhatsApp may hide the number behind a LID, so check the alternate ids too
-const phoneOf = (key) => [key.participantAlt, key.remoteJidAlt, key.participant, key.remoteJid]
+export const staff = new Set();
+export const phoneOf = (key) => [key.participantAlt, key.remoteJidAlt, key.participant, key.remoteJid]
   .find((j) => j?.endsWith('@s.whatsapp.net'))?.split(/[@:]/)[0];
-export const isOwner = (key) => key.fromMe || (!!OWNER && phoneOf(key) === OWNER);
+export const isOwner = (key) => key.fromMe || (!!OWNER && phoneOf(key) === OWNER) || staff.has(phoneOf(key));
 
 async function techland(path, options = {}) {
   const apiKey = await redis('HGET', 'stacy:settings', 'apiKey');
@@ -52,17 +54,19 @@ async function watch(job, tries = 0) {
       await redis('EVAL', COUNT_ONCE, 2, 'stacy:counted', `stacy:day:${today()}`, String(id), p.amount);
       const saved = { id, amount: p.amount, receipt: p.receipt };
       await redis('HSET', 'stacy:receipts', jid, JSON.stringify(saved));
+      await saveOrder(id, { item: job.item || 'Payment', phone: job.phone, amount: p.amount, receipt: p.receipt, jid });
       const text = `✅ Received KES ${p.amount}. Receipt: ${p.receipt}`, url = receiptUrl(id);
       await ctx.links(jid, text, [{ displayText: 'View receipt', url }])
         .catch(() => ctx.send(jid, { text: `${text}\n${url}` }));
       await done();
-      return await ctx.alert(`💰 KES ${p.amount} received. Receipt: ${p.receipt}`);
+      await ctx.alert(`💰 ${job.item || 'Payment'}: KES ${p.amount} from ${job.phone}. Receipt: ${p.receipt}`);
+      return await choose(`${OWNER}@s.whatsapp.net`, `Order ${p.receipt}`, [[`delivered ${id}`, 'Mark delivered']]);
     }
     if (p.status !== 'PENDING') {
       await ctx.send(jid, { text: `❌ Payment ${p.status.toLowerCase()}. ${p.message || ''}` });
       return await done();
     }
-  } catch (err) { console.error('Payment check failed:', err.message); }
+  } catch (err) { warnOwner(`Payment check: ${err.message}`); }
   if (tries === 18) await ctx.send(jid, { text: 'Payment is still unconfirmed. Check your M-Pesa messages before paying again.' }).catch(console.error);
   if (tries >= 306) return done().catch(console.error);
   setTimeout(() => watch(job, tries + 1).catch(console.error), tries < 18 ? 5000 : 300000);
@@ -76,7 +80,7 @@ export async function resumePayments() {
   }
 }
 
-export async function pay(msg, [amountText, typed], say, buyerPhone) {
+export async function pay(msg, [amountText, typed], say, buyerPhone, item) {
   const amount = Number(amountText);
   if (!Number.isInteger(amount) || amount < 1 || amount > 250000) {
     return say({ text: 'Use: pay 100  (whole shillings, 1 to 250000)' });
@@ -97,7 +101,7 @@ export async function pay(msg, [amountText, typed], say, buyerPhone) {
     return say({ text: `Payment failed: ${err.message}` });
   }
   // Save and start watching before replying, so a failed reply cannot lose the payment
-  const job = { id: made.id, jid: msg.key.remoteJid };
+  const job = { id: made.id, jid: msg.key.remoteJid, phone, item };
   await redis('HSET', PENDING, job.id, JSON.stringify(job)).catch(console.error);
   watch(job).catch(console.error);
   await say({ text: `📲 Prompt for KES ${amount} sent. Enter your M-Pesa PIN on the phone.` });
@@ -152,7 +156,7 @@ export async function autoReply(msg, text, say) {
   const padded = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
   for (const [word, reply] of Object.entries(await hash('stacy:auto'))) {
     if (!padded.includes(` ${word} `)) continue;
-    if (Date.now() - (lastAuto.get(jid + word) || 0) < 60000) return;
+    if (Date.now() - (lastAuto.get(jid + word) || 0) < 60000) return true;
     lastAuto.set(jid + word, Date.now());
     return say({ text: reply });
   }

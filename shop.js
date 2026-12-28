@@ -1,5 +1,6 @@
 import { redis } from './store.js';
 import { ctx, pay, autoReply, isOwner, hash, today } from './extras.js';
+import { aiReply, choose } from './features.js';
 
 const TZ = process.env.TIME_ZONE || 'Africa/Nairobi';
 const paused = new Map(), awaySent = new Map();
@@ -32,7 +33,7 @@ export async function numberReply(msg, text, say) {
     return true;
   }
   prompts.set(who, [...recent, Date.now()]);
-  await pay(msg, [String(order.price)], say, phone);
+  await pay(msg, [String(order.price)], say, phone, order.item);
   return true;
 }
 
@@ -59,8 +60,9 @@ export async function shopCommand(msg, name, args, say) {
     if (!products[id]) await say({ text: 'Item not found. Send shop.' });
     else {
       const { name: item, price } = JSON.parse(products[id]);
-      waiting.set(buyer(msg.key), { price, until: Date.now() + 600000 });
+      waiting.set(buyer(msg.key), { item, price, until: Date.now() + 600000 });
       await say({ text: `You chose *${item}*, KES ${price}.\nSend the M-Pesa number to pay with, e.g. 0712345678. Send cancel to stop.` });
+      await choose(jid, 'Changed your mind?', [['cancel', 'Cancel order']]);
     }
     return true;
   }
@@ -78,15 +80,13 @@ export async function shopCommand(msg, name, args, say) {
 // Everything that is not a command
 export async function handleChat(msg, text, say) {
   const jid = msg.key.remoteJid;
-  if (msg.key.fromMe) return;
   const s = await settings();
-  if (jid.endsWith('@g.us')) {
-    if (s.antilink !== '1' || !/(https?:\/\/|www\.|chat\.whatsapp\.com)/i.test(text)) return;
-    const { participants } = await ctx.sock.groupMetadata(jid);
-    const sender = msg.key.participant;
-    if (participants.some((p) => p.admin && (p.id === sender || p.lid === sender))) return;
-    return ctx.sock.sendMessage(jid, { delete: msg.key });
+  if (msg.key.fromMe) {
+    // You are chatting yourself, so keep the AI quiet here for an hour
+    if (text && s.aiOn === '1') paused.set(jid, Date.now() + 3600000);
+    return;
   }
+  if (jid.endsWith('@g.us')) return;
   if ((paused.get(jid) || 0) > Date.now() || !text) return;
   if (s.welcome && (await redis('SADD', 'stacy:seen', jid))) return say({ text: s.welcome });
   const hour = Number(new Date().toLocaleString('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }));
@@ -98,7 +98,12 @@ export async function handleChat(msg, text, say) {
     awaySent.set(jid, Date.now());
     return say({ text: s.away });
   }
-  return autoReply(msg, text, say);
+  if (await autoReply(msg, text, say)) return;
+  return aiReply(msg, text, say, async () => {
+    paused.set(jid, Date.now() + 3600000);
+    await say({ text: 'A person will reply to you soon.' });
+    await ctx.alert(`🙋 AI needs help with: ${jid.split('@')[0]}`);
+  });
 }
 
 export async function groupJoin({ id, participants, action }) {
