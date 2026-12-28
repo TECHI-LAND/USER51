@@ -23,6 +23,12 @@ export const BUILTINS = {
   ping: { about: 'Checks that the bot is alive.', run: () => 'Pong' },
   time: { about: 'Current date and time.', run: () => new Date().toLocaleString('en-GB', { timeZone: TZ }) },
   uptime: { about: 'Minutes since the last restart.', run: () => `Up for ${Math.floor(process.uptime() / 60)} min` },
+  pay: { about: '!pay 100 sends an M-Pesa prompt.' },
+  payments: { about: 'Owner: last 5 payments.' },
+  shop: { about: 'Shows items for sale.' },
+  buy: { about: '!buy CODE pays for an item.' },
+  agent: { about: 'Asks for a person.' },
+  bot: { about: 'Owner: resumes auto replies.' },
   weather: { about: 'Use !weather followed by a city.', run: (arg) => weather(arg || undefined) },
 };
 
@@ -36,17 +42,52 @@ export async function listCommands() {
   const flat = await redis('HGETALL', KEY);
   const saved = {};
   for (let i = 0; i < flat.length; i += 2) saved[flat[i]] = flat[i + 1];
-  const names = [...new Set([...Object.keys(BUILTINS), ...Object.keys(saved)])].sort();
+  const files = await redis('HKEYS', 'stacy:files');
+  const rows = await redis('HGETALL', 'stacy:links');
+  const links = {};
+  for (let i = 0; i < rows.length; i += 2) links[rows[i]] = rows[i + 1];
+  const names = [...new Set([...Object.keys(BUILTINS), ...Object.keys(saved), ...files])].sort();
   return names.map((name) => ({
     name,
     reply: saved[name] ?? '',
+    file: files.includes(name),
+    links: links[name] ? JSON.parse(links[name]).map((l) => `${l.displayText} | ${l.url}`).join('\n') : '',
     builtin: name in BUILTINS,
     about: BUILTINS[name]?.about ?? '',
   }));
 }
 
 export async function answer(name, arg) {
-  return (await redis('HGET', KEY, name)) ?? (await BUILTINS[name]?.run(arg)) ?? null;
+  return (await redis('HGET', KEY, name)) ?? (await BUILTINS[name]?.run?.(arg)) ?? null;
 }
 export const saveCommand = (name, reply) => redis('HSET', KEY, name, reply);
-export const removeCommand = (name) => redis('HDEL', KEY, name);
+export async function removeCommand(name) {
+  await redis('HDEL', KEY, name);
+  await redis('HDEL', 'stacy:files', name);
+  await redis('HDEL', 'stacy:links', name);
+}
+
+// One link per line: Title | https://address
+function parseLinks(text) {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 3) throw new Error('Up to 3 links');
+  return lines.map((line) => {
+    const cut = line.lastIndexOf('|');
+    const displayText = line.slice(0, cut).trim(), url = line.slice(cut + 1).trim();
+    if (cut < 1 || !displayText || !/^https?:\/\/\S+$/.test(url)) throw new Error('Bad link line');
+    return { displayText, url };
+  });
+}
+
+export async function writeCommand({ name, reply = '', file, from, links = '' }) {
+  const buttons = parseLinks(links);
+  if (name === 'pay' || name === 'payments') throw new Error('reserved');
+  if (from && from !== name) {
+    const old = await redis('HGET', 'stacy:files', from);
+    if (old) await redis('HSET', 'stacy:files', name, old);
+    await removeCommand(from);
+  }
+  await (buttons.length ? redis('HSET', 'stacy:links', name, JSON.stringify(buttons)) : redis('HDEL', 'stacy:links', name));
+  if (file) await redis('HSET', 'stacy:files', name, JSON.stringify(file));
+  await (reply.trim() ? redis('HSET', KEY, name, reply) : redis('HDEL', KEY, name));
+}

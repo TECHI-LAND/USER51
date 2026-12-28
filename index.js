@@ -2,9 +2,11 @@ import http from 'node:http';
 import pino from 'pino';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
-import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, sendUrlButtons, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
 import { useUpstashAuth } from './store.js';
-import { seed, listCommands, answer, saveCommand, removeCommand } from './commands.js';
+import { seed, listCommands, answer, writeCommand, removeCommand } from './commands.js';
+import { shopCommand, handleChat, groupJoin, getShop, saveShop } from './shop.js';
+import { ctx, sendLinks, runCommand, getExtras, setExtras } from './extras.js';
 
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
 const PASSWORD = process.env.ADMIN_PASSWORD || '';
@@ -19,6 +21,11 @@ async function start() {
     logger: pino({ level: 'error' }),
     shouldIgnoreJid: (jid) => jid === 'status@broadcast',
   });
+  ctx.sock = sock;
+  ctx.alert = async (text) => OWNER && track(await sock.sendMessage(`${OWNER}@s.whatsapp.net`, { text }));
+  ctx.links = async (jid, text, buttons) => track(await sendUrlButtons(sock, jid, { text, buttons }));
+  ctx.list = async (jid, rows) => track(await sendList(sock, jid, { text: 'Tap to buy', buttonText: 'Choose item', sections: [{ title: 'Items', rows }] }));
+  sock.ev.on('group-participants.update', (u) => groupJoin(u).catch(console.error));
   sock.ev.on('creds.update', () => auth.saveCreds().catch(console.error));
 
   sock.ev.on('connection.update', async ({ connection, qr, lastDisconnect }) => {
@@ -43,17 +50,19 @@ async function start() {
       if (!content) continue;
       const tapped = getButtonReplyId(content) || getListReplyId(content);
       const text = (content.conversation || content.extendedTextMessage?.text || '').trim();
-      if (!tapped && !text.startsWith('!')) continue;
       const jid = msg.key.remoteJid;
+      const say = async (out) => track(await sock.sendMessage(jid, out, { quoted: msg }));
+      if (!tapped && !text.startsWith('!')) {
+        await handleChat(msg, text, say).catch(console.error);
+        continue;
+      }
       try {
         const [first = '', ...rest] = (tapped || text.slice(1)).trim().split(/\s+/);
         const name = first.toLowerCase();
         if (!/^[a-z0-9_-]{1,30}$/.test(name)) continue;
         console.log('Command received:', name);
-        if (name === 'menu') { await sendMenu(jid); continue; }
-        const reply = await answer(name, rest.join(' '))
-          ?? (msg.key.fromMe ? `No command !${name}. Send !menu.` : null);
-        if (reply) track(await sock.sendMessage(jid, { text: reply }, { quoted: msg }));
+        if (name === 'menu' && (msg.key.fromMe || !(await getExtras()).ownerOnly)) { await sendMenu(jid); continue; }
+        if (!(await shopCommand(msg, name, rest, say))) await runCommand(msg, name, rest, say);
       } catch (err) {
         console.error('Command failed:', err);
       }
@@ -73,6 +82,8 @@ async function sendMenu(jid) {
         sections: [{ title: 'Commands', rows: names.slice(i, i + 10).map((n) => ({ id: n, title: `!${n}`.slice(0, 24) })) }],
       }));
     }
+    // Menu links go last; with no links saved this sends nothing
+    await sendLinks(jid, 'menu', '', async (out) => track(await sock.sendMessage(jid, out)));
   } catch (err) {
     console.error('Buttons failed:', err);
   }
@@ -88,16 +99,16 @@ const allowed = (req) => {
   const real = Buffer.from(PASSWORD);
   return real.length > 0 && given.length === real.length && timingSafeEqual(given, real);
 };
-async function body(req) {
+async function body(req, limit = 10000) {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 10000) throw new Error('Too large');
+    if (raw.length > limit) throw new Error('Too large');
   }
   return JSON.parse(raw || '{}');
 }
 
-const pages = { '/': 'pair.html', '/commands': 'commands.html' };
+const pages = { '/': 'pair.html', '/commands': 'commands.html', '/shop': 'shop.html' };
 
 http.createServer(async (req, res) => {
   try {
@@ -113,16 +124,28 @@ http.createServer(async (req, res) => {
       if (!ready) return send(res, 503, { error: 'Still starting. Try again in a few seconds.' });
       return send(res, 200, { code: await sock.requestPairingCode(OWNER) });
     }
+    if (path === '/api/shop') {
+      if (!allowed(req)) return send(res, 401, { error: 'Wrong password.' });
+      if (req.method === 'POST') await saveShop(await body(req, 3000000));
+      return send(res, 200, await getShop(online));
+    }
+    if (path === '/api/extras') {
+      if (!allowed(req)) return send(res, 401, { error: 'Wrong password.' });
+      if (req.method === 'POST') await setExtras(await body(req));
+      return send(res, 200, await getExtras());
+    }
     if (path === '/api/commands') {
       if (!allowed(req)) return send(res, 401, { error: 'Wrong password, or ADMIN_PASSWORD is not set.' });
       if (req.method === 'GET') return send(res, 200, await listCommands());
-      const { name = '', reply = '' } = await body(req);
-      if (!/^[a-z0-9_-]{1,30}$/.test(name)) {
-        return send(res, 400, { error: 'Use letters, numbers, - or _.' });
-      }
+      const data = await body(req, 3000000);
+      const { name = '', reply = '', file } = data;
+      if (!/^[a-z0-9_-]{1,30}$/.test(name)) return send(res, 400, { error: 'Use letters, numbers, - or _.' });
       if (req.method === 'DELETE') await removeCommand(name);
-      else if (req.method === 'POST' && reply.trim()) await saveCommand(name, reply);
-      else return send(res, 400, { error: 'Write a reply first.' });
+      else if (['pay', 'payments', 'shop', 'buy', 'agent', 'bot'].includes(name)) return send(res, 400, { error: 'This command cannot be edited.' });
+      else if (req.method === 'POST' && (reply.trim() || file || data.hasFile || data.links?.trim())) {
+        try { await writeCommand(data); } catch { return send(res, 400, { error: 'Links: up to 3 lines like Title | https://example.com' }); }
+      }
+      else return send(res, 400, { error: 'Write a reply or attach a file.' });
       return send(res, 200, { ok: true });
     }
     send(res, 404, { error: 'Not found' });
