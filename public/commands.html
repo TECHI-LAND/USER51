@@ -8,6 +8,7 @@ button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font
 <input id="cmd" placeholder="Command name, without !"><textarea id="rep" rows="4" placeholder="Reply the bot sends"></textarea>
 <button id="save">Save command</button><p id="msg" aria-live="polite"></p><ul id="list"></ul><a href="/">Pairing page</a>
 <script>
+let editing = '';
 async function api(method, data) {
   const r = await fetch('/api/commands', { method, headers: { 'x-password': pw.value }, body: data && JSON.stringify(data) });
   const d = await r.json();
@@ -22,7 +23,7 @@ async function show() {
     const li = document.createElement('li'), text = document.createElement('pre');
     text.textContent = `!${c.name}\n${c.reply}`;
     li.append(text,
-      button('Edit', () => { cmd.value = c.name; rep.value = c.reply; cmd.focus(); }),
+      button('Edit', () => { editing = c.name; cmd.value = c.name; rep.value = c.reply; cmd.focus(); }),
       button('Delete', () => confirm(`Delete !${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
     return li;
   }));
@@ -30,7 +31,10 @@ async function show() {
 }
 load.onclick = () => attempt(show);
 save.onclick = () => attempt(async () => {
-  await api('POST', { name: cmd.value.trim().toLowerCase(), reply: rep.value });
+  const name = cmd.value.trim().toLowerCase();
+  await api('POST', { name, reply: rep.value });
+  if (editing && editing !== name) await api('DELETE', { name: editing });
+  editing = ''; cmd.value = ''; rep.value = '';
   await show(); msg.textContent = 'Command saved.';
 });
 </script>
