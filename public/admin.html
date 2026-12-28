@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin</title>
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.3rem 0}</style>
+<h1>Admin</h1><p><a href="/shop">Shop</a> · <a href="/commands">Commands</a> · <a href="/">Pairing</a></p>
+<input id="pw" type="password" placeholder="Admin password"><button id="load">Open</button><p id="msg"></p>
+<h2>AI replies (Groq)</h2><input id="aiKey" type="password" placeholder="Groq API key" autocomplete="off"><p id="hint"></p>
+<textarea id="aiInfo" rows="6" maxlength="4000" placeholder="Facts about your business: prices, location, delivery"></textarea>
+<input id="aiModel" placeholder="Model (empty = openai/gpt-oss-120b)"><label><input id="aiOn" type="checkbox" style="width:auto"> Turn AI on</label>
+<h2>Banned words in groups</h2><input id="banned" placeholder="Separate with commas">
+<button id="save">Save</button><button id="bak">Download backup</button>
+<h2>Orders</h2><ul id="orders"></ul><h2>Bookings</h2><ul id="bookings"></ul>
+<script>
+const $ = (i) => document.getElementById(i);
+async function api(data, query = '') {
+  const r = await fetch('/api/admin' + query, { method: data ? 'POST' : 'GET', headers: { 'x-password': $('pw').value }, body: data && JSON.stringify(data) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+const item = (text) => Object.assign(document.createElement('li'), { textContent: text });
+function show(d) {
+  for (const f of ['aiInfo', 'aiModel', 'banned']) $(f).value = d[f];
+  $('aiOn').checked = d.aiOn === '1';
+  $('hint').textContent = d.keyHint ? `Saved key ends ${d.keyHint}` : 'No key saved.';
+  $('orders').replaceChildren(...d.orders.map((o) => {
+    const li = item(`${o.at}: ${o.item}, KES ${o.amount}, ${o.phone}, ${o.receipt} ${o.delivered ? '✅ delivered' : ''}`);
+    if (!o.delivered) li.append(Object.assign(document.createElement('button'), { textContent: 'Mark delivered', onclick: () => run(() => api({ delivered: o.id })) }));
+    return li;
+  }));
+  $('bookings').replaceChildren(...d.bookings.map((b) => item(`${b.when}: ${b.phone || 'chat'}`)));
+}
+const run = async (fn) => { $('msg').textContent = ''; try { show(await fn()); $('msg').textContent = 'Done.'; } catch (e) { $('msg').textContent = e.message; } };
+$('load').onclick = () => run(() => api());
+$('save').onclick = () => run(async () => {
+  const d = await api({ aiKey: $('aiKey').value, settings: { aiInfo: $('aiInfo').value, aiModel: $('aiModel').value, banned: $('banned').value, aiOn: $('aiOn').checked ? '1' : '' } });
+  $('aiKey').value = ''; return d;
+});
+$('bak').onclick = async () => {
+  try {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(await api(null, '?backup'))]));
+    Object.assign(document.createElement('a'), { href: url, download: 'backup.json' }).click();
+  } catch (e) { $('msg').textContent = e.message; }
+};
+</script>
