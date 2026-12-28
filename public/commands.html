@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f0fa,#1a1430);--fg:light-dark(#1a1430,#f3f0fa);--a:#7a3cff}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}
+h1{font-size:2rem;margin:0 0 1rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.75rem;margin:.3rem 0;border-radius:.5rem;border:1px solid var(--a)}
+button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font-size:2.5rem;letter-spacing:.2em;text-align:center}li button{width:auto;margin-right:.5rem}pre{white-space:pre-wrap}</style>
+<title>STACY XMD commands</title><h1>Commands</h1>
+<input id="pw" type="password" placeholder="Admin password"><button id="load">Show commands</button>
+<input id="cmd" placeholder="Command name, without !"><textarea id="rep" rows="4" placeholder="Reply the bot sends"></textarea>
+<button id="save">Save command</button><p id="msg" aria-live="polite"></p><ul id="list"></ul><a href="/">Pairing page</a>
+<script>
+async function api(method, data) {
+  const r = await fetch('/api/commands', { method, headers: { 'x-password': pw.value }, body: data && JSON.stringify(data) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+const attempt = async (fn) => { msg.textContent = ''; try { await fn(); } catch (e) { msg.textContent = e.message; } };
+function button(label, fn) { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; return b; }
+async function show() {
+  const items = await api('GET');
+  list.replaceChildren(...items.map((c) => {
+    const li = document.createElement('li'), text = document.createElement('pre');
+    text.textContent = `!${c.name}\n${c.reply}`;
+    li.append(text,
+      button('Edit', () => { cmd.value = c.name; rep.value = c.reply; cmd.focus(); }),
+      button('Delete', () => confirm(`Delete !${c.name}?`) && attempt(async () => { await api('DELETE', { name: c.name }); await show(); })));
+    return li;
+  }));
+  if (!items.length) msg.textContent = 'No commands yet. Add one above.';
+}
+load.onclick = () => attempt(show);
+save.onclick = () => attempt(async () => {
+  await api('POST', { name: cmd.value.trim().toLowerCase(), reply: rep.value });
+  await show(); msg.textContent = 'Command saved.';
+});
+</script>

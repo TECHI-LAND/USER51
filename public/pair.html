@@ -1,1 +1,19 @@
-news
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f0fa,#1a1430);--fg:light-dark(#1a1430,#f3f0fa);--a:#7a3cff}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}
+h1{font-size:2rem;margin:0 0 1rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.75rem;margin:.3rem 0;border-radius:.5rem;border:1px solid var(--a)}
+button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font-size:2.5rem;letter-spacing:.2em;text-align:center}li button{width:auto;margin-right:.5rem}pre{white-space:pre-wrap}</style>
+<title>Pair STACY XMD</title><h1>Pair STACY XMD</h1>
+<p>On the owner’s phone open WhatsApp, Linked devices, Link a device, Link with phone number. Then enter the code.</p>
+<button id="go">Get pairing code</button><p id="code" aria-live="polite"></p><p id="msg"></p>
+<a href="/commands">Manage commands</a>
+<script>
+go.onclick = async () => {
+  go.disabled = true; msg.textContent = ''; code.textContent = '';
+  try {
+    const d = await (await fetch('/api/pair', { method: 'POST' })).json();
+    code.textContent = d.code || ''; msg.textContent = d.error || '';
+  } catch { msg.textContent = 'Could not reach the server.'; }
+  go.disabled = false;
+};
+</script>
