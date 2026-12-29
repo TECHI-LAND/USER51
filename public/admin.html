@@ -2,9 +2,9 @@
 <style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.3rem 0}</style>
 <h1>Admin</h1><p><a href="/shop">Shop</a> · <a href="/commands">Commands</a> · <a href="/">Pairing</a></p>
 <input id="pw" type="password" placeholder="Admin password"><button id="load">Open</button><p id="msg"></p>
-<h2>Business name</h2><input id="bizName" maxlength="40" placeholder="Shown in the menu"><h2>AI replies (Groq)</h2><input id="aiKey" type="password" placeholder="Groq API key" autocomplete="off"><p id="hint"></p>
+<h2>Business name</h2><input id="bizName" maxlength="40" placeholder="Shown in the menu"><h2>AI replies</h2><input id="geminiKey" type="password" placeholder="Gemini API key" autocomplete="off"><p id="ghint"></p><input id="geminiModel" placeholder="Gemini model (empty = gemini-3.8-flash)"><h3>Backup: Groq</h3><input id="aiKey" type="password" placeholder="Groq API key" autocomplete="off"><p id="hint"></p>
 <textarea id="aiInfo" rows="6" maxlength="4000" placeholder="Facts about your business: prices, location, delivery"></textarea>
-<input id="aiModel" placeholder="Model (empty = openai/gpt-oss-120b)"><label><input id="aiOn" type="checkbox" style="width:auto"> Turn AI on</label>
+<input id="aiModel" placeholder="Groq model (empty = openai/gpt-oss-120b)"><label><input id="aiOn" type="checkbox" style="width:auto"> Turn AI on</label>
 <h2>Banned words in groups</h2><input id="banned" placeholder="Separate with commas">
 <button id="save">Save</button><button id="bak">Download backup</button><label>Restore a backup <input id="res" type="file" accept=".json"></label>
 <h2>Orders</h2><ul id="orders"></ul><h2>Bookings</h2><ul id="bookings"></ul>
@@ -18,7 +18,8 @@ async function api(data, query = '') {
 }
 const item = (text) => Object.assign(document.createElement('li'), { textContent: text });
 function show(d) {
-  for (const f of ['bizName', 'aiInfo', 'aiModel', 'banned']) $(f).value = d[f];
+  for (const f of ['bizName', 'aiInfo', 'aiModel', 'geminiModel', 'banned']) $(f).value = d[f];
+  $('ghint').textContent = d.geminiHint ? `Saved key ends ${d.geminiHint}` : 'No key saved.';
   $('aiOn').checked = d.aiOn === '1';
   $('hint').textContent = d.keyHint ? `Saved key ends ${d.keyHint}` : 'No key saved.';
   $('orders').replaceChildren(...d.orders.map((o) => {
@@ -31,8 +32,8 @@ function show(d) {
 const run = async (fn) => { $('msg').textContent = ''; try { show(await fn()); $('msg').textContent = 'Done.'; } catch (e) { $('msg').textContent = e.message; } };
 $('load').onclick = () => run(() => api());
 $('save').onclick = () => run(async () => {
-  const d = await api({ aiKey: $('aiKey').value, settings: { bizName: $('bizName').value, aiInfo: $('aiInfo').value, aiModel: $('aiModel').value, banned: $('banned').value, aiOn: $('aiOn').checked ? '1' : '' } });
-  $('aiKey').value = ''; return d;
+  const d = await api({ geminiKey: $('geminiKey').value, aiKey: $('aiKey').value, settings: { bizName: $('bizName').value, aiInfo: $('aiInfo').value, aiModel: $('aiModel').value, geminiModel: $('geminiModel').value, banned: $('banned').value, aiOn: $('aiOn').checked ? '1' : '' } });
+  $('aiKey').value = $('geminiKey').value = ''; return d;
 });
 $('res').onchange = () => run(async () => {
   const d = await api({ restore: JSON.parse(await $('res').files[0].text()) });
