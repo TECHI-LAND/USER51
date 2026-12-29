@@ -38,7 +38,35 @@ export async function moreCommand(msg, text, say) {
     return true;
   }
 
+  if ((name === 'mynumber' || name === 'forget') && !args.length) {
+    const key = `${jid}|${msg.key.participant || ''}`;
+    const saved = await redis('HGET', 'stacy:numbers', key);
+    if (name === 'forget') await redis('HDEL', 'stacy:numbers', key);
+    await say({ text: !saved ? 'I have no number saved for you.' : name === 'forget' ? 'Your saved number is deleted.' : `Saved number: ${saved.slice(0, 4)}***${saved.slice(-3)}. Send forget to delete it.` });
+    return true;
+  }
+  const owner = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
+  if (name === 'card' && !args.length && owner) {
+    const vcard = `BEGIN:VCARD\nVERSION:3.0\nFN:Our business\nTEL;type=CELL;waid=${owner}:+${owner}\nEND:VCARD`;
+    await say({ contacts: { displayName: 'Our business', contacts: [{ vcard }] } });
+    return true;
+  }
+
   if (!jid.endsWith('@g.us')) return false;
+  const rest = text.trim().slice(first.length).trim();
+  if (['setname', 'setdesc', 'groupstatus'].includes(name) && rest) {
+    const by = msg.key.participant;
+    if (!isOwner(msg.key) && !(await ctx.sock.groupMetadata(jid)).participants.some((p) => p.admin && (p.id === by || p.lid === by))) return false;
+    try {
+      if (name === 'setname') await ctx.sock.groupUpdateSubject(jid, rest.slice(0, 100));
+      else if (name === 'setdesc') await ctx.sock.groupUpdateDescription(jid, rest.slice(0, 2000));
+      else await ctx.sock.sendGroupStatus(jid, { text: rest });
+      await react(msg.key, '✅');
+    } catch {
+      await say({ text: 'That did not work. Check that the bot is a group admin.' });
+    }
+    return true;
+  }
   const single = ['open', 'close', 'grouplink'].includes(name) && !args.length;
   const info = msg.message?.extendedTextMessage?.contextInfo || {};
   const number = args.length === 1 && /^\+?\d{9,15}$/.test(args[0]) ? args[0].replace(/\D/g, '').replace(/^0/, '254') : '';

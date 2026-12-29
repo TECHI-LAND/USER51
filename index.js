@@ -83,7 +83,7 @@ async function start() {
         if (await deliveryReply(msg, text, say)) continue;
         if (await moreCommand(msg, text.replace(/^!/, ''), say)) continue;
         if (await featureCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
-        if ((!tapped || tapped === 'cancel' || tapped === 'usemine') && await numberReply(msg, tapped || text, say)) continue;
+        if ((!tapped || ['cancel', 'usemine', 'newnumber', 'prevnumber'].includes(tapped)) && await numberReply(msg, tapped || text, say)) continue;
         const command = tapped ? { name: tapped.toLowerCase(), args: [] } : await parseCommand(text);
         // In owner-only mode, other people's words are treated as normal chat
         const blocked = command && command.name !== 'agent' && !isOwner(msg.key) && (await getExtras()).ownerOnly;
@@ -195,7 +195,7 @@ http.createServer(async (req, res) => {
       const { name = '', reply = '', file } = data;
       if (!/^[a-z0-9_-]{1,30}$/.test(name)) return json(res, 400, { error: 'Use letters, numbers, - or _.' });
       if (req.method === 'DELETE') await removeCommand(name);
-      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'add', 'promote', 'demote', 'open', 'close', 'grouplink', 'soldout', 'instock', 'address', 'poll', 'poststatus', 'remind', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
+      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'add', 'promote', 'demote', 'open', 'close', 'grouplink', 'soldout', 'instock', 'mynumber', 'forget', 'card', 'setname', 'setdesc', 'groupstatus', 'address', 'poll', 'poststatus', 'remind', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
       else if (req.method === 'POST' && (reply.trim() || file || data.hasFile || data.links?.trim())) {
         try { await writeCommand(data); } catch { return json(res, 400, { error: 'Links: up to 3 lines like Title | https://example.com' }); }
       }

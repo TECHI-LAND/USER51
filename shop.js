@@ -9,6 +9,7 @@ const settings = () => hash('stacy:settings');
 
 const waiting = new Map(); // buyers who still have to send their M-Pesa number
 const prompts = new Map(); // recent prompt times, to stop someone spamming other numbers
+export const numberKey = (key) => `${key.remoteJid}|${key.participant || ''}`;
 const buyer = (key) => `${key.remoteJid}|${key.participant || ''}|${key.fromMe ? 'me' : ''}`;
 
 // Returns true when the message was an answer to "send your number"
@@ -21,9 +22,16 @@ export async function numberReply(msg, text, say) {
     await say({ text: 'Order cancelled.' });
     return true;
   }
-  const mine = /^(usemine|mine)$/i.test(text);
-  const phone = mine ? phoneOf(msg.key) || '' : text.replace(/[\s-]/g, '');
-  if (mine && !phone) { await say({ text: 'I cannot see your number. Please type it, e.g. 0712345678.' }); return true; }
+  const word = text.toLowerCase();
+  if (word === 'newnumber' || word === 'new') {
+    await say({ text: 'Type the M-Pesa number, e.g. 0712345678.' });
+    return true;
+  }
+  const mine = word === 'usemine' || word === 'mine', previous = word === 'prevnumber' || word === 'previous';
+  const phone = mine ? phoneOf(msg.key) || ''
+    : previous ? await redis('HGET', 'stacy:numbers', numberKey(msg.key)) || ''
+    : text.replace(/[\s-]/g, '');
+  if ((mine || previous) && !phone) { await say({ text: 'I do not have that number. Please type it, e.g. 0712345678.' }); return true; }
   if (!/^\+?\d{6,15}$/.test(phone)) return false; // normal chat or another command
   if (!/^(\+?254|0)?[17]\d{8}$/.test(phone)) {
     await say({ text: 'That number is not valid. Send it like 0712345678, or send cancel.' });
@@ -36,6 +44,7 @@ export async function numberReply(msg, text, say) {
     return true;
   }
   prompts.set(who, [...recent, Date.now()]);
+  await redis('HSET', 'stacy:numbers', numberKey(msg.key), phone);
   await pay(msg, [String(order.price)], say, phone, order.item);
   return true;
 }
@@ -70,9 +79,16 @@ export async function shopCommand(msg, name, args, say) {
       if (!Number.isInteger(qty) || qty < 1 || price > 250000) return say({ text: 'That quantity is not allowed.' }), true;
       const item = qty > 1 ? `${qty} x ${product.name}` : product.name;
       waiting.set(buyer(msg.key), { item, price, until: Date.now() + 600000 });
-      await say({ text: `You chose *${item}*, KES ${price}.\nSend the M-Pesa number to pay with, e.g. 0712345678. Send cancel to stop.` });
-      await ctx.buttons(jid, 'Or tap below', [['usemine', 'Use my number'], ['cancel', 'Cancel']])
-        ?.catch((e) => console.error('Buttons failed:', e));
+      const saved = await redis('HGET', 'stacy:numbers', numberKey(msg.key));
+      // Masked, because a group can see the buttons
+      const hidden = saved && `${saved.slice(0, 4)}***${saved.slice(-3)}`;
+      await say({ text: `You chose *${item}*, KES ${price}.\nType the M-Pesa number, or send: ${saved ? `previous (${hidden}), ` : ''}mine, or cancel.` });
+      await ctx.buttons(jid, 'Which number should pay?', [
+        ['newnumber', 'Type new number'],
+        ...(saved ? [['prevnumber', `Use ${hidden}`]] : []),
+        ['usemine', "This chat's number"],
+        ['cancel', 'Cancel'],
+      ])?.catch((e) => console.error('Buttons failed:', e));
     }
     return true;
   }
