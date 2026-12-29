@@ -33,14 +33,29 @@ export async function sendMenu(msg, say) {
   const who = !msg.key.fromMe && msg.pushName ? `, ${msg.pushName.slice(0, 30)}` : '';
   const last = await redis('HGET', 'stacy:last', numberKey(msg.key));
   const custom = (await listCommands()).map((c) => c.name).filter((n) => !isBuiltin(n));
-  const options = [['shop', '🛍️ Shop'], ['book', '📅 Book'], ['receipt', '🧾 My receipt'], ['agent', '💬 Talk to us'],
-    ...(last ? [['again', '🔁 Order again']] : []), ...(isOwner(msg.key) ? [['panel', '⚙️ Owner panel']] : [])];
-  // The typed words are listed too, in case WhatsApp hides the buttons
-  const text = `${greeting}${who} 👋\nWelcome to *${await businessName()}*\n\n${options.map(([id, label]) => `${label}: *${id}*`).join('\n')}${custom.length ? `\n\nMore: ${custom.join(', ')}` : ''}`;
+  const owner = isOwner(msg.key), group = jid.endsWith('@g.us');
+  const lines = [
+    '🛍️ *Shop*: shop, buy CODE, pay AMOUNT, receipt' + (last ? ', again' : ''),
+    '📅 *Bookings*: book, bookings, unbook',
+    '💬 *Help*: agent, card, mynumber, forget',
+    '🧰 *Tools*: ping, time, uptime, weather CITY',
+    ...(custom.length ? [`✨ *More*: ${custom.join(', ')}`] : []),
+    ...(owner ? [
+      '⚙️ *Owner*: panel, payments, bot, pausebot, resumebot, block, unblock, addstaff, delstaff, soldout, instock, remind, poll',
+      '📣 *Posting*: poststatus, setchannel, channelpost, grid, stickers, event',
+    ] : []),
+    ...(group ? ['👥 *Group*: tagall, admins, add, promote, demote, open, close, grouplink, groupinfo, setname, setdesc, groupstatus, del, theme, cleartheme'] : []),
+  ];
+  const text = `${greeting}${who} 👋\nWelcome to *${await businessName()}*\n\n${lines.join('\n\n')}`;
+  // Buttons hold only commands that work with a single tap
+  const taps = ['shop', 'book', 'receipt', 'agent', ...(last ? ['again'] : []), 'bookings', 'unbook', 'card', 'mynumber', 'forget',
+    'ping', 'time', 'uptime', ...custom,
+    ...(owner ? ['panel', 'payments', 'pausebot', 'resumebot', 'bot', 'stickers'] : []),
+    ...(group ? ['tagall', 'admins', 'groupinfo', 'grouplink', 'open', 'close'] : [])];
   const logo = await redis('HGET', 'stacy:files', 'menu');
   const file = logo && JSON.parse(logo);
   await say(file?.mimetype.startsWith('image/') ? { image: Buffer.from(file.data, 'base64'), caption: text } : { text });
-  await ctx.buttons(jid, 'What would you like to do?', options)?.catch((e) => console.error('Buttons failed:', e));
+  await ctx.list(jid, taps.map((c) => ({ id: c, title: c.slice(0, 24) })), 'Tap a command', 'Open commands')?.catch((e) => console.error('Buttons failed:', e));
   await sendLinks(jid, 'menu', '', say);
 }
 

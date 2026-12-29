@@ -90,8 +90,8 @@ async function start() {
         if (await gate(msg, text)) continue;
         if (await deliveryReply(msg, text, say)) continue;
         if (await menuCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
-        if (await mediaCommand(msg, text.replace(/^!/, ''), say)) continue;
-        if (await moreCommand(msg, text.replace(/^!/, ''), say)) continue;
+        if (await mediaCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
+        if (await moreCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
         if (await featureCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
         if ((!tapped || ['cancel', 'usemine', 'newnumber', 'prevnumber'].includes(tapped)) && await numberReply(msg, tapped || text, say)) continue;
         const command = tapped ? { name: tapped.toLowerCase(), args: [] } : await parseCommand(text);
