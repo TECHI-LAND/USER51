@@ -1,5 +1,6 @@
 import { redis } from './store.js';
 import { answer } from './commands.js';
+import { progressButtons } from './menu.js';
 import { react, askDelivery } from './more.js';
 import { saveOrder, warnOwner, choose } from './features.js';
 
@@ -63,7 +64,7 @@ async function watch(job, tries = 0) {
       await react(job.key, '✅');
       if (job.item) await askDelivery(jid, String(id)).catch(console.error);
       await ctx.alert(`💰 ${job.item || 'Payment'}: KES ${p.amount} from ${job.phone}. Receipt: ${p.receipt}`);
-      return await choose(`${OWNER}@s.whatsapp.net`, `Order ${p.receipt}`, [[`delivered ${id}`, 'Mark delivered']]);
+      return job.item && await progressButtons(`${OWNER}@s.whatsapp.net`, String(id), p.receipt);
     }
     if (p.status !== 'PENDING') {
       await ctx.send(jid, { text: `❌ Payment ${p.status.toLowerCase()}. ${p.message || ''}` });

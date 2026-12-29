@@ -1,6 +1,8 @@
 import { redis } from './store.js';
 import { ctx, hash, isOwner, phoneOf, staff } from './extras.js';
 
+import { setProgress } from './menu.js';
+
 const TZ = process.env.TIME_ZONE || 'Africa/Nairobi';
 const get = (f) => redis('HGET', 'stacy:settings', f);
 const stamp = (ms = Date.now()) => new Date(ms).toLocaleString('sv-SE', { timeZone: TZ }).slice(0, 16);
@@ -93,7 +95,7 @@ export async function featureCommand(msg, text, say) {
     // Only people who have ordered or booked are sent the status
     const rows = [...Object.values(await hash('stacy:orders')), ...Object.values(await hash('stacy:bookings'))];
     const people = [...new Set(rows.map((v) => JSON.parse(v).jid).filter((j) => !j.endsWith('@g.us')))];
-    if (people.length) await ctx.status(text.trim().slice(first.length).trim(), people);
+    if (people.length) await ctx.status(text.trim().slice(first.length).trim(), '', '', people);
     await say({ text: people.length ? `Status sent to ${people.length} customer(s).` : 'No customers yet to show it to.' });
     return true;
   }
@@ -198,7 +200,7 @@ export async function aiReply(msg, text, say, handover) {
   } catch (err) { warnOwner(`AI: ${err.message}`); }
 }
 
-const PUBLIC = ['aiModel', 'aiInfo', 'aiOn', 'banned'];
+const PUBLIC = ['bizName', 'aiModel', 'aiInfo', 'aiOn', 'banned'];
 export async function getAdmin() {
   const s = await hash('stacy:settings');
   const rows = async (key, field) => Object.entries(await hash(key)).map(([k, v]) => ({ [field]: k, ...JSON.parse(v) }));
@@ -209,11 +211,16 @@ export async function getAdmin() {
     bookings: (await rows('stacy:bookings', 'when')).filter((b) => b.when > stamp()),
   };
 }
-export async function saveAdmin({ settings = {}, aiKey, delivered }) {
+export async function saveAdmin({ settings = {}, aiKey, delivered, restore }) {
+  // Puts a downloaded backup back; API keys and the WhatsApp session are never touched
+  for (const k of restore ? ['commands', 'files', 'links', 'products', 'auto', 'orders', 'bookings', 'settings'] : []) {
+    for (const [field, value] of Object.entries(restore[k] || {})) {
+      if (typeof value === 'string' && !/^(apiKey|aiKey)$/.test(field)) await redis('HSET', `stacy:${k}`, field, value);
+    }
+  }
   for (const f of PUBLIC) if (typeof settings[f] === 'string') await redis('HSET', 'stacy:settings', f, settings[f].trim());
   if (aiKey) await redis('HSET', 'stacy:settings', 'aiKey', aiKey.trim());
-  const order = delivered && await redis('HGET', 'stacy:orders', delivered);
-  if (order) await redis('HSET', 'stacy:orders', delivered, JSON.stringify({ ...JSON.parse(order), delivered: true }));
+  if (delivered) await setProgress(delivered, 'delivered');
 }
 // Everything you typed in, without API keys or the WhatsApp session
 export async function backup() {

@@ -2,12 +2,14 @@ import http from 'node:http';
 import pino from 'pino';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
-import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, sendUrlButtons, sendInteractive, ctaUrl, ctaCopy, ctaCall, sendPoll, StatusHelper, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, sendUrlButtons, sendInteractive, ctaUrl, ctaCopy, ctaCall, sendPoll, downloadMediaMessage, StatusHelper, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
 import { useUpstashAuth } from './store.js';
 import { seed, listCommands, answer, writeCommand, removeCommand, parseCommand } from './commands.js';
 import { shopCommand, numberReply, handleChat, groupJoin, getShop, saveShop } from './shop.js';
 import { gate, featureCommand, loadStaff, remind, sendLater, warnOwner, getAdmin, saveAdmin, backup } from './features.js';
 import { deliveryReply, moreCommand, dailySummary } from './more.js';
+import { mediaCommand, onReceipt, trackRead } from './media.js';
+import { sendMenu, menuCommand } from './menu.js';
 import { ctx, sendLinks, runCommand, isOwner, getExtras, setExtras, resumePayments } from './extras.js';
 
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
@@ -37,11 +39,17 @@ async function start() {
   ctx.sock = sock;
   ctx.alert = async (text) => OWNER && send(`${OWNER}@s.whatsapp.net`, { text });
   ctx.send = send;
-  ctx.receipt = async (jid, text, url, code) => track(await sendInteractive(sock, jid, { text, buttons: [ctaUrl('View receipt', url), ctaCopy('Copy code', code)] }));
+  ctx.receipt = async (jid, text, url, code) => {
+    const sentKey = await sendInteractive(sock, jid, { text, buttons: [ctaUrl('View receipt', url), ctaCopy('Copy code', code)] });
+    trackRead(sentKey?.key?.id || sentKey?.id, code);
+    return track(sentKey);
+  };
+  sock.ev.on('message-receipt.update', (u) => onReceipt(u).catch(console.error));
   ctx.callUs = async (jid) => OWNER && track(await sendInteractive(sock, jid, { text: 'Or call us now:', buttons: [ctaCall('Call us', `+${OWNER}`)] }));
   ctx.buttons = async (jid, text, list) => track(await sendButtons(sock, jid, { text, buttons: list.map(([id, displayText]) => ({ id, displayText })) }));
   ctx.poll = async (jid, name, options) => track(await sendPoll(sock, jid, { name, options, selectableOptionsCount: 1 }));
-  ctx.status = (text, people) => sock.sendStatus(StatusHelper.text(text, '#25D366', 0), people);
+  ctx.status = (content, caption, kind, people) => sock.sendStatus(kind ? StatusHelper[kind](content, caption) : StatusHelper.text(content, '#25D366', 0), people);
+  ctx.download = (msg) => downloadMediaMessage(msg, 'buffer', {});
   ctx.links = async (jid, text, buttons) => track(await sendUrlButtons(sock, jid, { text, buttons }));
   ctx.list = async (jid, rows, text = 'Tap to buy', buttonText = 'Choose item') => track(await sendList(sock, jid, { text, buttonText, sections: Array.from({ length: Math.ceil(rows.length / 10) }, (_, i) => ({ title: `Options ${i + 1}`, rows: rows.slice(i * 10, i * 10 + 10) })) }));
   sock.ev.on('group-participants.update', (u) => groupJoin(u).catch(console.error));
@@ -81,6 +89,8 @@ async function start() {
       try {
         if (await gate(msg, text)) continue;
         if (await deliveryReply(msg, text, say)) continue;
+        if (await menuCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
+        if (await mediaCommand(msg, text.replace(/^!/, ''), say)) continue;
         if (await moreCommand(msg, text.replace(/^!/, ''), say)) continue;
         if (await featureCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
         if ((!tapped || ['cancel', 'usemine', 'newnumber', 'prevnumber'].includes(tapped)) && await numberReply(msg, tapped || text, say)) continue;
@@ -93,31 +103,13 @@ async function start() {
         }
         const { name, args: rest } = command;
         console.log('Command received:', name);
-        if (name === 'menu') { await sendMenu(jid); continue; }
+        if (name === 'menu') { await sendMenu(msg, say); continue; }
         if (!(await shopCommand(msg, name, rest, say))) await runCommand(msg, name, rest, say);
       } catch (err) {
         console.error('Command failed:', err);
       }
     }
   });
-}
-async function sendMenu(jid) {
-  const names = (await listCommands()).map((c) => c.name).filter((n) => n !== 'menu');
-  const title = await answer('menu');
-  // Plain text first: it shows even when WhatsApp hides buttons
-  await send(jid, { text: `${title}\n${names.join('\n')}` });
-  try {
-    // One button holding every command, in sections of 10
-    const sections = [];
-    for (let i = 0; i < names.length; i += 10) {
-      sections.push({ title: `Commands ${i / 10 + 1}`, rows: names.slice(i, i + 10).map((n) => ({ id: n, title: n.slice(0, 24) })) });
-    }
-    track(await sendList(sock, jid, { text: 'Or tap to choose', buttonText: 'Open menu', sections }));
-    // Menu links go last; with no links saved this sends nothing
-    await sendLinks(jid, 'menu', '', (out) => send(jid, out));
-  } catch (err) {
-    console.error('Buttons failed:', err);
-  }
 }
 const run = () => start().catch((e) => { console.error(e); setTimeout(run, 5000); });
 
@@ -174,7 +166,7 @@ http.createServer(async (req, res) => {
     }
     if (path === '/api/admin') {
       if (!allowed(req)) return json(res, 401, { error: 'Wrong password.' });
-      if (req.method === 'POST') await saveAdmin(await body(req, 20000));
+      if (req.method === 'POST') await saveAdmin(await body(req, 8000000));
       else if (req.url.endsWith('?backup')) return json(res, 200, await backup());
       return json(res, 200, await getAdmin());
     }
@@ -195,7 +187,7 @@ http.createServer(async (req, res) => {
       const { name = '', reply = '', file } = data;
       if (!/^[a-z0-9_-]{1,30}$/.test(name)) return json(res, 400, { error: 'Use letters, numbers, - or _.' });
       if (req.method === 'DELETE') await removeCommand(name);
-      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'add', 'promote', 'demote', 'open', 'close', 'grouplink', 'soldout', 'instock', 'mynumber', 'forget', 'card', 'setname', 'setdesc', 'groupstatus', 'address', 'poll', 'poststatus', 'remind', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
+      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'add', 'promote', 'demote', 'open', 'close', 'grouplink', 'soldout', 'instock', 'mynumber', 'forget', 'again', 'progress', 'setchannel', 'channelpost', 'grid', 'stickers', 'event', 'card', 'setname', 'setdesc', 'newgroup', 'del', 'groupinfo', 'admins', 'theme', 'cleartheme', 'groupstatus', 'address', 'poll', 'poststatus', 'remind', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
       else if (req.method === 'POST' && (reply.trim() || file || data.hasFile || data.links?.trim())) {
         try { await writeCommand(data); } catch { return json(res, 400, { error: 'Links: up to 3 lines like Title | https://example.com' }); }
       }

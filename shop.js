@@ -45,6 +45,7 @@ export async function numberReply(msg, text, say) {
   }
   prompts.set(who, [...recent, Date.now()]);
   await redis('HSET', 'stacy:numbers', numberKey(msg.key), phone);
+  await redis('HSET', 'stacy:last', numberKey(msg.key), JSON.stringify({ id: order.id, qty: order.qty }));
   await pay(msg, [String(order.price)], say, phone, order.item);
   return true;
 }
@@ -78,7 +79,7 @@ export async function shopCommand(msg, name, args, say) {
       const qty = Number(args[1] || 1), price = product.price * qty;
       if (!Number.isInteger(qty) || qty < 1 || price > 250000) return say({ text: 'That quantity is not allowed.' }), true;
       const item = qty > 1 ? `${qty} x ${product.name}` : product.name;
-      waiting.set(buyer(msg.key), { item, price, until: Date.now() + 600000 });
+      waiting.set(buyer(msg.key), { item, price, id, qty, until: Date.now() + 600000 });
       const saved = await redis('HGET', 'stacy:numbers', numberKey(msg.key));
       // Masked, because a group can see the buttons
       const hidden = saved && `${saved.slice(0, 4)}***${saved.slice(-3)}`;

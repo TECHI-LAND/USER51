@@ -83,6 +83,7 @@ export async function parseCommand(input) {
   return ok ? { name, args } : null;
 }
 
+export const isBuiltin = (name) => Object.hasOwn(BUILTINS, name);
 export async function answer(name, arg) {
   return (await redis('HGET', KEY, name)) ?? (await BUILTINS[name]?.run?.(arg)) ?? null;
 }

@@ -1,5 +1,6 @@
 import { redis } from './store.js';
 import { ctx, hash, isOwner, today } from './extras.js';
+import { forwardPhoto } from './media.js';
 
 const TZ = process.env.TIME_ZONE || 'Africa/Nairobi';
 const delivery = new Map(); // chats that have just paid for an item
@@ -15,6 +16,12 @@ export async function askDelivery(jid, orderId) {
 export async function deliveryReply(msg, text, say) {
   const jid = msg.key.remoteJid, wait = delivery.get(jid), pinned = msg.message?.locationMessage;
   if (!wait || msg.key.fromMe || Date.now() > wait.until) return false;
+  if (msg.message?.imageMessage) {
+    const raw = await redis('HGET', 'stacy:orders', wait.orderId);
+    await forwardPhoto(msg, raw ? JSON.parse(raw).item : 'an order');
+    await say({ text: 'Photo received, thank you.' });
+    return true;
+  }
   const address = pinned ? `https://maps.google.com/?q=${pinned.degreesLatitude},${pinned.degreesLongitude}`
     : /^address\s+\S/i.test(text) ? text.replace(/^address\s+/i, '').slice(0, 300) : '';
   if (!address) return false;
@@ -52,7 +59,44 @@ export async function moreCommand(msg, text, say) {
     return true;
   }
 
+  if (name === 'newgroup' && args.length && isOwner(msg.key)) {
+    // Starts with just you in it; share the link to invite others
+    try {
+      const group = await ctx.sock.groupCreate(args.join(' ').slice(0, 100), owner ? [`${owner}@s.whatsapp.net`] : []);
+      await say({ text: `Group created: https://chat.whatsapp.com/${await ctx.sock.groupInviteCode(group.id)}` });
+    } catch { await say({ text: 'I could not create the group.' }); }
+    return true;
+  }
+
   if (!jid.endsWith('@g.us')) return false;
+  // "del" as a reply removes that message
+  const quoted = msg.message?.extendedTextMessage?.contextInfo;
+  const tool = (!args.length && (['groupinfo', 'admins', 'cleartheme'].includes(name) || (name === 'del' && quoted?.stanzaId)))
+    || (name === 'theme' && args.length === 1 && /^[a-z]+-[a-z-]+$/.test(args[0]));
+  if (tool) {
+    const group = await ctx.sock.groupMetadata(jid), by = msg.key.participant;
+    const admins = group.participants.filter((p) => p.admin);
+    if (name === 'admins') {
+      await say({ text: admins.map((p) => `@${p.id.split('@')[0]}`).join(' '), mentions: admins.map((p) => p.id) });
+      return true;
+    }
+    if (!isOwner(msg.key) && !admins.some((p) => p.id === by || p.lid === by)) return false;
+    try {
+      if (name === 'groupinfo') await say({ text: `${group.subject}\nMembers: ${group.participants.length}\nAdmins: ${admins.length}` });
+      else if (name === 'del') {
+        const bare = (id) => String(id || '').split(/[:@]/)[0];
+        const fromMe = [ctx.sock.user?.id, ctx.sock.user?.lid].map(bare).includes(bare(quoted.participant));
+        await ctx.sock.sendMessage(jid, { delete: { remoteJid: jid, id: quoted.stanzaId, participant: quoted.participant, fromMe } });
+      } else {
+        if (name === 'theme') await ctx.sock.setChatTheme(jid, args[0]);
+        else await ctx.sock.clearChatTheme(jid);
+        await react(msg.key, '✅');
+      }
+    } catch {
+      await say({ text: 'That did not work. Check that the bot is a group admin.' });
+    }
+    return true;
+  }
   const rest = text.trim().slice(first.length).trim();
   if (['setname', 'setdesc', 'groupstatus'].includes(name) && rest) {
     const by = msg.key.participant;
