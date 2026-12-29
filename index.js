@@ -87,13 +87,12 @@ async function sendMenu(jid) {
   // Plain text first: it shows even when WhatsApp hides buttons
   await send(jid, { text: `${title}\n${names.join('\n')}` });
   try {
+    // One button holding every command, in sections of 10
+    const sections = [];
     for (let i = 0; i < names.length; i += 10) {
-      track(await sendList(sock, jid, {
-        text: 'Or tap to choose',
-        buttonText: 'Open menu',
-        sections: [{ title: 'Commands', rows: names.slice(i, i + 10).map((n) => ({ id: n, title: n.slice(0, 24) })) }],
-      }));
+      sections.push({ title: `Commands ${i / 10 + 1}`, rows: names.slice(i, i + 10).map((n) => ({ id: n, title: n.slice(0, 24) })) });
     }
+    track(await sendList(sock, jid, { text: 'Or tap to choose', buttonText: 'Open menu', sections }));
     // Menu links go last; with no links saved this sends nothing
     await sendLinks(jid, 'menu', '', (out) => send(jid, out));
   } catch (err) {
