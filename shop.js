@@ -1,5 +1,6 @@
 import { redis } from './store.js';
-import { ctx, pay, autoReply, isOwner, hash, today } from './extras.js';
+import { ctx, phoneOf, pay, autoReply, isOwner, hash, today } from './extras.js';
+import { pin } from './more.js';
 import { aiReply, choose } from './features.js';
 
 const TZ = process.env.TIME_ZONE || 'Africa/Nairobi';
@@ -20,7 +21,9 @@ export async function numberReply(msg, text, say) {
     await say({ text: 'Order cancelled.' });
     return true;
   }
-  const phone = text.replace(/[\s-]/g, '');
+  const mine = /^(usemine|mine)$/i.test(text);
+  const phone = mine ? phoneOf(msg.key) || '' : text.replace(/[\s-]/g, '');
+  if (mine && !phone) { await say({ text: 'I cannot see your number. Please type it, e.g. 0712345678.' }); return true; }
   if (!/^\+?\d{6,15}$/.test(phone)) return false; // normal chat or another command
   if (!/^(\+?254|0)?[17]\d{8}$/.test(phone)) {
     await say({ text: 'That number is not valid. Send it like 0712345678, or send cancel.' });
@@ -44,11 +47,13 @@ export async function shopCommand(msg, name, args, say) {
   if (name === 'agent') {
     paused.set(jid, Date.now() + 3600000);
     await say({ text: 'A person will reply to you soon.' });
+    await ctx.callUs(jid)?.catch((e) => console.error('Call button failed:', e));
+    await pin(jid, true);
     await ctx.alert(`🙋 Someone asked for you: ${jid.split('@')[0]}`);
     return true;
   }
   if (name === 'bot') {
-    if (isOwner(msg.key)) { paused.delete(jid); await say({ text: 'Auto replies are on again.' }); }
+    if (isOwner(msg.key)) { paused.delete(jid); await pin(jid, false); await say({ text: 'Auto replies are on again.' }); }
     return true;
   }
   const buying = name === 'buy' || name.startsWith('buy_');
@@ -59,20 +64,28 @@ export async function shopCommand(msg, name, args, say) {
     const id = name === 'buy' ? String(args[0]).toLowerCase() : name.slice(4);
     if (!products[id]) await say({ text: 'Item not found. Send shop.' });
     else {
-      const { name: item, price } = JSON.parse(products[id]);
+      const product = JSON.parse(products[id]);
+      if (product.soldOut) return say({ text: `${product.name} is sold out.` }), true;
+      const qty = Number(args[1] || 1), price = product.price * qty;
+      if (!Number.isInteger(qty) || qty < 1 || price > 250000) return say({ text: 'That quantity is not allowed.' }), true;
+      const item = qty > 1 ? `${qty} x ${product.name}` : product.name;
       waiting.set(buyer(msg.key), { item, price, until: Date.now() + 600000 });
       await say({ text: `You chose *${item}*, KES ${price}.\nSend the M-Pesa number to pay with, e.g. 0712345678. Send cancel to stop.` });
-      await choose(jid, 'Changed your mind?', [['cancel', 'Cancel order']]);
+      await ctx.buttons(jid, 'Or tap below', [['usemine', 'Use my number'], ['cancel', 'Cancel']])
+        ?.catch((e) => console.error('Buttons failed:', e));
     }
     return true;
   }
   const items = Object.entries(products).map(([id, v]) => ({ id, ...JSON.parse(v) }));
   if (!items.length) { await say({ text: 'The shop is empty for now.' }); return true; }
+  // Photos for the first 10; the rest are listed as text so the chat is not flooded
   for (const p of items.slice(0, 10)) {
-    const caption = `*${p.name}*\nKES ${p.price}\nTo buy: buy ${p.id}`;
+    const caption = `*${p.name}*${p.soldOut ? ' (sold out)' : ''}\nKES ${p.price}\nTo buy: buy ${p.id}`;
     await say(p.photo ? { image: Buffer.from(p.photo, 'base64'), caption } : { text: caption });
   }
-  await ctx.list(jid, items.slice(0, 10).map((p) => ({ id: `buy_${p.id}`, title: `${p.name} - ${p.price}`.slice(0, 24) })))
+  if (items.length > 10) await say({ text: items.slice(10).map((p) => `${p.name}, KES ${p.price}: buy ${p.id}`).join('\n') });
+  await say({ text: 'For more than one, add the number, e.g. buy CODE 3' });
+  await ctx.list(jid, items.map((p) => ({ id: `buy_${p.id}`, title: `${p.name} - ${p.price}`.slice(0, 24) })))
     .catch(console.error);
   return true;
 }

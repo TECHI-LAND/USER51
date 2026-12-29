@@ -1,5 +1,6 @@
 import { redis } from './store.js';
 import { answer } from './commands.js';
+import { react, askDelivery } from './more.js';
 import { saveOrder, warnOwner, choose } from './features.js';
 
 const API = 'https://techland-stk.vercel.app/api/v1/payments';
@@ -56,14 +57,17 @@ async function watch(job, tries = 0) {
       await redis('HSET', 'stacy:receipts', jid, JSON.stringify(saved));
       await saveOrder(id, { item: job.item || 'Payment', phone: job.phone, amount: p.amount, receipt: p.receipt, jid });
       const text = `✅ Received KES ${p.amount}. Receipt: ${p.receipt}`, url = receiptUrl(id);
-      await ctx.links(jid, text, [{ displayText: 'View receipt', url }])
+      await ctx.receipt(jid, text, url, String(p.receipt))
         .catch(() => ctx.send(jid, { text: `${text}\n${url}` }));
       await done();
+      await react(job.key, '✅');
+      if (job.item) await askDelivery(jid, String(id)).catch(console.error);
       await ctx.alert(`💰 ${job.item || 'Payment'}: KES ${p.amount} from ${job.phone}. Receipt: ${p.receipt}`);
       return await choose(`${OWNER}@s.whatsapp.net`, `Order ${p.receipt}`, [[`delivered ${id}`, 'Mark delivered']]);
     }
     if (p.status !== 'PENDING') {
       await ctx.send(jid, { text: `❌ Payment ${p.status.toLowerCase()}. ${p.message || ''}` });
+      await react(job.key, '❌');
       return await done();
     }
   } catch (err) { warnOwner(`Payment check: ${err.message}`); }
@@ -101,7 +105,8 @@ export async function pay(msg, [amountText, typed], say, buyerPhone, item) {
     return say({ text: `Payment failed: ${err.message}` });
   }
   // Save and start watching before replying, so a failed reply cannot lose the payment
-  const job = { id: made.id, jid: msg.key.remoteJid, phone, item };
+  const job = { id: made.id, jid: msg.key.remoteJid, phone, item, key: msg.key };
+  react(msg.key, '👀');
   await redis('HSET', PENDING, job.id, JSON.stringify(job)).catch(console.error);
   watch(job).catch(console.error);
   await say({ text: `📲 Prompt for KES ${amount} sent. Enter your M-Pesa PIN on the phone.` });

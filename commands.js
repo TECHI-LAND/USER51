@@ -30,6 +30,9 @@ export const BUILTINS = {
   book: { about: 'Reserves a day and time.' },
   unbook: { about: 'Cancels your bookings.' },
   bookings: { about: 'Lists upcoming bookings.' },
+  poll: { about: 'Owner: poll Question | Yes | No' },
+  poststatus: { about: 'Owner: poststatus New stock is in' },
+  remind: { about: 'Owner: remind 30 Your order is ready' },
   panel: { about: 'Owner: control buttons.' },
   tagall: { about: 'Group admins: tags everyone.' },
   receipt: { about: 'Sends your last payment receipt again.' },
@@ -74,7 +77,7 @@ export async function parseCommand(input) {
   const has = async (key, field) => (await redis('HEXISTS', key, field)) === 1;
   let ok;
   if (name === 'pay') ok = !args.length || (args.length <= 2 && args.every((a) => /^\+?\d+$/.test(a)));
-  else if (name === 'buy') ok = args.length === 1 && await has('stacy:products', args[0].toLowerCase());
+  else if (name === 'buy') ok = (args.length === 1 || (args.length === 2 && /^\d{1,3}$/.test(args[1]))) && await has('stacy:products', args[0].toLowerCase());
   else if (name === 'weather') ok = args.length <= 3 && !/https?:|www\./i.test(input);
   else ok = !args.length && (Object.hasOwn(BUILTINS, name) || await has(KEY, name) || await has('stacy:files', name) || await has('stacy:links', name));
   return ok ? { name, args } : null;

@@ -2,11 +2,12 @@ import http from 'node:http';
 import pino from 'pino';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
-import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, sendUrlButtons, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, sendButtons, sendList, sendUrlButtons, sendInteractive, ctaUrl, ctaCopy, ctaCall, sendPoll, StatusHelper, getButtonReplyId, getListReplyId } from '@tristancage/baileys';
 import { useUpstashAuth } from './store.js';
 import { seed, listCommands, answer, writeCommand, removeCommand, parseCommand } from './commands.js';
 import { shopCommand, numberReply, handleChat, groupJoin, getShop, saveShop } from './shop.js';
-import { gate, featureCommand, loadStaff, remind, warnOwner, getAdmin, saveAdmin, backup } from './features.js';
+import { gate, featureCommand, loadStaff, remind, sendLater, warnOwner, getAdmin, saveAdmin, backup } from './features.js';
+import { deliveryReply, moreCommand, dailySummary } from './more.js';
 import { ctx, sendLinks, runCommand, isOwner, getExtras, setExtras, resumePayments } from './extras.js';
 
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
@@ -15,7 +16,12 @@ const sent = new Set(); // ids of the bot's own replies, to prevent loops
 const track = (r) => { const id = r?.key?.id || r?.id; if (id) sent.add(id); if (sent.size > 500) sent.delete(sent.values().next().value); return r; };
 let sock, auth, ready = false, online = false;
 // The id is recorded before sending, so the bot never reads its own reply as a command
+let nextSend = 0;
 const send = async (jid, out, options = {}) => {
+  // Spaces messages out; bursts are one of the things that get numbers banned
+  const wait = Math.max(0, nextSend - Date.now());
+  nextSend = Date.now() + wait + 600;
+  if (wait) await new Promise((r) => setTimeout(r, wait));
   const messageId = `3EB0${randomBytes(9).toString('hex').toUpperCase()}`;
   sent.add(messageId);
   return track(await sock.sendMessage(jid, out, { ...options, messageId }));
@@ -31,8 +37,13 @@ async function start() {
   ctx.sock = sock;
   ctx.alert = async (text) => OWNER && send(`${OWNER}@s.whatsapp.net`, { text });
   ctx.send = send;
+  ctx.receipt = async (jid, text, url, code) => track(await sendInteractive(sock, jid, { text, buttons: [ctaUrl('View receipt', url), ctaCopy('Copy code', code)] }));
+  ctx.callUs = async (jid) => OWNER && track(await sendInteractive(sock, jid, { text: 'Or call us now:', buttons: [ctaCall('Call us', `+${OWNER}`)] }));
+  ctx.buttons = async (jid, text, list) => track(await sendButtons(sock, jid, { text, buttons: list.map(([id, displayText]) => ({ id, displayText })) }));
+  ctx.poll = async (jid, name, options) => track(await sendPoll(sock, jid, { name, options, selectableOptionsCount: 1 }));
+  ctx.status = (text, people) => sock.sendStatus(StatusHelper.text(text, '#25D366', 0), people);
   ctx.links = async (jid, text, buttons) => track(await sendUrlButtons(sock, jid, { text, buttons }));
-  ctx.list = async (jid, rows, text = 'Tap to buy', buttonText = 'Choose item') => track(await sendList(sock, jid, { text, buttonText, sections: [{ title: 'Options', rows }] }));
+  ctx.list = async (jid, rows, text = 'Tap to buy', buttonText = 'Choose item') => track(await sendList(sock, jid, { text, buttonText, sections: Array.from({ length: Math.ceil(rows.length / 10) }, (_, i) => ({ title: `Options ${i + 1}`, rows: rows.slice(i * 10, i * 10 + 10) })) }));
   sock.ev.on('group-participants.update', (u) => groupJoin(u).catch(console.error));
   sock.ev.on('creds.update', () => auth.saveCreds().catch(console.error));
 
@@ -59,11 +70,20 @@ async function start() {
       const tapped = getButtonReplyId(content) || getListReplyId(content);
       const text = (content.conversation || content.extendedTextMessage?.text || '').trim();
       const jid = msg.key.remoteJid;
-      const say = (out) => send(jid, out, { quoted: msg });
+      const say = async (out) => {
+        // Blue ticks and "typing..." are cosmetic, so failures are ignored
+        if (!msg.key.fromMe) await (async () => {
+          await sock.readMessages([msg.key]);
+          await sock.sendPresenceUpdate('composing', jid);
+        })().catch(() => {});
+        return send(jid, out, { quoted: msg });
+      };
       try {
         if (await gate(msg, text)) continue;
+        if (await deliveryReply(msg, text, say)) continue;
+        if (await moreCommand(msg, text.replace(/^!/, ''), say)) continue;
         if (await featureCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
-        if ((!tapped || tapped === 'cancel') && await numberReply(msg, tapped || text, say)) continue;
+        if ((!tapped || tapped === 'cancel' || tapped === 'usemine') && await numberReply(msg, tapped || text, say)) continue;
         const command = tapped ? { name: tapped.toLowerCase(), args: [] } : await parseCommand(text);
         // In owner-only mode, other people's words are treated as normal chat
         const blocked = command && command.name !== 'agent' && !isOwner(msg.key) && (await getExtras()).ownerOnly;
@@ -175,7 +195,7 @@ http.createServer(async (req, res) => {
       const { name = '', reply = '', file } = data;
       if (!/^[a-z0-9_-]{1,30}$/.test(name)) return json(res, 400, { error: 'Use letters, numbers, - or _.' });
       if (req.method === 'DELETE') await removeCommand(name);
-      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
+      else if (['pay', 'payments', 'receipt', 'book', 'unbook', 'bookings', 'tagall', 'add', 'promote', 'demote', 'open', 'close', 'grouplink', 'soldout', 'instock', 'address', 'poll', 'poststatus', 'remind', 'panel', 'delivered', 'pausebot', 'resumebot', 'block', 'unblock', 'addstaff', 'delstaff', 'shop', 'buy', 'agent', 'bot'].includes(name)) return json(res, 400, { error: 'This command cannot be edited.' });
       else if (req.method === 'POST' && (reply.trim() || file || data.hasFile || data.links?.trim())) {
         try { await writeCommand(data); } catch { return json(res, 400, { error: 'Links: up to 3 lines like Title | https://example.com' }); }
       }
@@ -190,5 +210,5 @@ http.createServer(async (req, res) => {
 }).listen(process.env.PORT || 3000);
 
 process.on('unhandledRejection', (e) => warnOwner(e?.message || String(e)));
-setInterval(() => online && remind().catch((e) => warnOwner(e.message)), 60000);
+setInterval(() => online && remind().then(sendLater).then(dailySummary).catch((e) => warnOwner(e.message)), 60000);
 seed().then(loadStaff).catch(console.error).finally(run);

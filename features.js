@@ -83,6 +83,26 @@ export async function featureCommand(msg, text, say) {
     await say({ text: 'Marked as delivered.' });
     return true;
   }
+  if (name === 'poll' && owner && text.includes('|')) {
+    const [question, ...options] = text.slice(first.length).split('|').map((p) => p.trim()).filter(Boolean);
+    if (options.length < 2 || options.length > 12) await say({ text: 'Use: poll Question | Choice 1 | Choice 2' });
+    else await ctx.poll(jid, question, options);
+    return true;
+  }
+  if (name === 'poststatus' && owner && args.length) {
+    // Only people who have ordered or booked are sent the status
+    const rows = [...Object.values(await hash('stacy:orders')), ...Object.values(await hash('stacy:bookings'))];
+    const people = [...new Set(rows.map((v) => JSON.parse(v).jid).filter((j) => !j.endsWith('@g.us')))];
+    if (people.length) await ctx.status(text.trim().slice(first.length).trim(), people);
+    await say({ text: people.length ? `Status sent to ${people.length} customer(s).` : 'No customers yet to show it to.' });
+    return true;
+  }
+  if (name === 'remind' && owner && args.length > 1 && /^\d{1,5}$/.test(args[0])) {
+    const message = text.trim().slice(first.length).trim().slice(args[0].length).trim();
+    await redis('HSET', 'stacy:later', msg.key.id, JSON.stringify({ jid, message, at: Date.now() + Number(args[0]) * 60000 }));
+    await say({ text: `I will send that here in ${args[0]} minute(s).` });
+    return true;
+  }
   if (name === 'tagall' && jid.endsWith('@g.us')) {
     if (!owner && !(await isAdmin(jid, msg.key.participant))) return true;
     const people = (await ctx.sock.groupMetadata(jid)).participants.map((p) => p.id);
@@ -142,6 +162,16 @@ export async function remind() {
     if (b.reminded || when <= stamp() || when > stamp(Date.now() + 3600000)) continue;
     await ctx.send(b.jid, { text: `⏰ Reminder: your booking is at ${when}.` });
     await redis('HSET', 'stacy:bookings', when, JSON.stringify({ ...b, reminded: true }));
+  }
+}
+
+// Messages scheduled with "remind"
+export async function sendLater() {
+  for (const [id, v] of Object.entries(await hash('stacy:later'))) {
+    const job = JSON.parse(v);
+    if (job.at > Date.now()) continue;
+    await ctx.send(job.jid, { text: job.message });
+    await redis('HDEL', 'stacy:later', id);
   }
 }
 
