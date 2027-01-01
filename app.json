@@ -3,6 +3,7 @@
   "description": "WhatsApp bot with pairing page and command editor",
   "env": {
     "OWNER_NUMBER": { "description": "Bot number with country code, digits only", "required": true },
+    "SESSION_ID": { "description": "Session ID from pairing", "required": false },
     "ADMIN_PASSWORD": { "description": "Password for the commands page", "required": true },
     "UPSTASH_REDIS_REST_URL": { "description": "Upstash REST URL", "required": true },
     "UPSTASH_REDIS_REST_TOKEN": { "description": "Upstash REST token", "required": true }
