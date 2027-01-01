@@ -177,39 +177,24 @@ export async function sendLater() {
   }
 }
 
-// Gemini answers first; Groq takes over when Gemini has no key, fails or hits its limit
 async function ask(s, messages) {
-  const providers = [
-    ['Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', s.geminiKey, s.geminiModel || 'gemini-3.8-flash'],
-    ['Groq', 'https://api.groq.com/openai/v1/chat/completions', s.aiKey, s.aiModel || 'openai/gpt-oss-120b'],
-  ];
-  const problems = [];
-  for (const [name, url, key, model] of providers) {
-    if (!key) continue;
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages }),
-        signal: AbortSignal.timeout(20000),
-      });
-      const data = await res.json();
-      const answer = data.choices?.[0]?.message?.content?.trim();
-      if (answer) return answer;
-      // Gemini sometimes wraps its error in a list
-      throw new Error((Array.isArray(data) ? data[0] : data).error?.message || 'Empty reply');
-    } catch (err) {
-      console.error(`${name} failed:`, err.message);
-      problems.push(`${name}: ${err.message.slice(0, 150)}`);
-    }
-  }
-  throw new Error(problems.join(' | '));
+  const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${s.nvidiaKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: s.nvidiaModel || 'nvidia/nemotron-3-super-120b-a12b', messages }),
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await res.json().catch(() => ({}));
+  // Some models include their reasoning, which customers should not see
+  const answer = data.choices?.[0]?.message?.content?.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  if (!answer) throw new Error(data.error?.message || data.detail || `NVIDIA replied with status ${res.status}`);
+  return answer;
 }
 
 const history = new Map();
 export async function aiReply(msg, text, say, handover) {
   const s = await hash('stacy:settings'), jid = msg.key.remoteJid;
-  if (s.aiOn !== '1' || !(s.geminiKey || s.aiKey) || tooMany(`ai|${jid}`, 20, 3600000)) return;
+  if (s.aiOn !== '1' || !s.nvidiaKey || tooMany(`ai|${jid}`, 20, 3600000)) return;
   const past = history.get(jid) || [], ask_ = { role: 'user', content: text.slice(0, 1000) };
   try {
     const answer = await ask(s, [
@@ -221,35 +206,37 @@ export async function aiReply(msg, text, say, handover) {
   } catch (err) { warnOwner(`AI: ${err.message}`); }
 }
 
-const PUBLIC = ['bizName', 'aiModel', 'geminiModel', 'aiInfo', 'aiOn', 'banned'];
+const PUBLIC = ['bizName', 'nvidiaModel', 'aiInfo', 'aiOn', 'banned'];
 export async function getAdmin() {
   const s = await hash('stacy:settings');
   const rows = async (key, field) => Object.entries(await hash(key)).map(([k, v]) => ({ [field]: k, ...JSON.parse(v) }));
   return {
     ...Object.fromEntries(PUBLIC.map((f) => [f, s[f] || ''])),
-    keyHint: s.aiKey ? `…${s.aiKey.slice(-4)}` : '',
-    geminiHint: s.geminiKey ? `…${s.geminiKey.slice(-4)}` : '',
+    keyHint: s.nvidiaKey ? `…${s.nvidiaKey.slice(-4)}` : '',
     orders: (await rows('stacy:orders', 'id')).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50),
     bookings: (await rows('stacy:bookings', 'when')).filter((b) => b.when > stamp()),
   };
 }
-export async function saveAdmin({ settings = {}, aiKey, geminiKey, delivered, restore }) {
+export async function saveAdmin({ settings = {}, nvidiaKey, delivered, restore }) {
   // Puts a downloaded backup back; API keys and the WhatsApp session are never touched
   for (const k of restore ? ['commands', 'files', 'links', 'products', 'auto', 'orders', 'bookings', 'settings'] : []) {
     for (const [field, value] of Object.entries(restore[k] || {})) {
-      if (typeof value === 'string' && !/^(apiKey|aiKey|geminiKey)$/.test(field)) await redis('HSET', `stacy:${k}`, field, value);
+      if (typeof value === 'string' && !/^(apiKey|aiKey|geminiKey|nvidiaKey)$/.test(field)) await redis('HSET', `stacy:${k}`, field, value);
     }
   }
   for (const f of PUBLIC) if (typeof settings[f] === 'string') await redis('HSET', 'stacy:settings', f, settings[f].trim());
-  if (geminiKey) await redis('HSET', 'stacy:settings', 'geminiKey', geminiKey.trim());
-  if (aiKey) await redis('HSET', 'stacy:settings', 'aiKey', aiKey.trim());
+  if (nvidiaKey) {
+    await redis('HSET', 'stacy:settings', 'nvidiaKey', nvidiaKey.trim());
+    // Removes the Gemini and Groq keys saved by earlier versions
+    await redis('HDEL', 'stacy:settings', 'aiKey', 'geminiKey', 'aiModel', 'geminiModel');
+  }
   if (delivered) await setProgress(delivered, 'delivered');
 }
 // Everything you typed in, without API keys or the WhatsApp session
 export async function backup() {
   const out = {};
   for (const k of ['commands', 'files', 'links', 'products', 'auto', 'orders', 'bookings', 'settings']) out[k] = await hash(`stacy:${k}`);
-  delete out.settings.apiKey; delete out.settings.aiKey; delete out.settings.geminiKey;
+  delete out.settings.apiKey; delete out.settings.aiKey; delete out.settings.geminiKey; delete out.settings.nvidiaKey;
   return out;
 }
 export const saveOrder = (id, order) => redis('HSETNX', 'stacy:orders', String(id), JSON.stringify({ ...order, at: stamp() }));
