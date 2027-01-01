@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin</title>
-<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.3rem 0}</style>
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.3rem 0}.box{height:16rem;overflow:auto;white-space:pre-wrap;word-break:break-word;border:1px solid;padding:.5rem;font-size:.85rem}</style>
 <h1>Admin</h1><p><a href="/shop">Shop</a> · <a href="/commands">Commands</a> · <a href="/">Pairing</a></p>
 <input id="pw" type="password" placeholder="Admin password"><button id="load">Open</button><p id="msg"></p>
 <h2>Business name</h2><input id="bizName" maxlength="40" placeholder="Shown in the menu"><h2>AI replies (NVIDIA)</h2><input id="nvidiaKey" type="password" placeholder="NVIDIA API key (nvapi-…)" autocomplete="off"><p id="hint"></p>
@@ -7,7 +7,7 @@
 <input id="nvidiaModel" placeholder="Model (empty = nemotron-3-super)"><label><input id="aiOn" type="checkbox" style="width:auto"> Turn AI on</label>
 <h2>Banned words in groups</h2><input id="banned" placeholder="Separate with commas">
 <button id="save">Save</button><button id="bak">Download backup</button><label>Restore a backup <input id="res" type="file" accept=".json"></label>
-<h2>Orders</h2><ul id="orders"></ul><h2>Bookings</h2><ul id="bookings"></ul>
+<h2>Live console <span id="live"></span></h2><pre id="events" class="box"></pre><h2>Messages</h2><pre id="chats" class="box"></pre><h2>Orders</h2><ul id="orders"></ul><h2>Bookings</h2><ul id="bookings"></ul>
 <script>
 const $ = (i) => document.getElementById(i);
 async function api(data, query = '') {
@@ -29,7 +29,27 @@ function show(d) {
   $('bookings').replaceChildren(...d.bookings.map((b) => item(`${b.when}: ${b.phone || 'chat'}`)));
 }
 const run = async (fn) => { $('msg').textContent = ''; try { show(await fn()); $('msg').textContent = 'Done.'; } catch (e) { $('msg').textContent = e.message; } };
-$('load').onclick = () => run(() => api());
+let timer;
+// Updates the console every 5 seconds, and stops if the password is refused
+async function watch() {
+  clearTimeout(timer);
+  try {
+    const r = await fetch('/api/console', { headers: { 'x-password': $('pw').value } });
+    if (!r.ok) { $('live').textContent = '(stopped)'; return; }
+    const d = await r.json();
+    const time = (v) => new Date(v).toLocaleTimeString();
+    const fill = (id, lines) => {
+      const box = $(id), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      box.textContent = lines.join('\n') || 'Nothing yet.';
+      if (bottom) box.scrollTop = box.scrollHeight;
+    };
+    $('live').textContent = d.online ? '🟢 online' : '🔴 not active';
+    fill('events', d.events.map((e) => `${time(e.at)} ${e.error ? '❌ ' : ''}${e.text}`));
+    fill('chats', d.chats.map((m) => `${time(m.at)} ${m.out ? '➡️' : '⬅️'} ${m.chat}: ${m.text}`));
+  } catch { $('live').textContent = '(reconnecting)'; }
+  timer = setTimeout(watch, 5000);
+}
+$('load').onclick = () => { run(() => api()); watch(); };
 $('save').onclick = () => run(async () => {
   const d = await api({ nvidiaKey: $('nvidiaKey').value, settings: { bizName: $('bizName').value, aiInfo: $('aiInfo').value, nvidiaModel: $('nvidiaModel').value, banned: $('banned').value, aiOn: $('aiOn').checked ? '1' : '' } });
   $('nvidiaKey').value = ''; return d;

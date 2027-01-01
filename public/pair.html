@@ -6,8 +6,19 @@ button{background:var(--a);color:#fff;cursor:pointer}a{color:var(--a)}#code{font
 <title>Pair STACY XMD</title><h1>Pair STACY XMD</h1>
 <p>On the owner’s phone open WhatsApp, Linked devices, Link a device, Link with phone number. Then enter the code.</p>
 <input id="pw" type="password" placeholder="Admin password"><button id="go">Get pairing code</button><p id="code" aria-live="polite"></p><p id="msg"></p>
+<h2>Connect with session ID</h2><p>After pairing, WhatsApp sends you a session ID. Paste it here.</p>
+<textarea id="sid" rows="4" placeholder="stacy-xmd:~…" autocomplete="off" spellcheck="false"></textarea><button id="link">Connect</button><p id="state" aria-live="polite"></p>
 <a href="/commands">Manage commands</a>
 <script>
+link.onclick = async () => {
+  link.disabled = true; state.textContent = 'Connecting…';
+  try {
+    const d = await (await fetch('/api/session', { method: 'POST', headers: { 'x-password': pw.value }, body: JSON.stringify({ sessionId: sid.value }) })).json();
+    state.textContent = d.message || d.error;
+    if (d.message) sid.value = '';
+  } catch { state.textContent = 'Could not reach the server.'; }
+  link.disabled = false;
+};
 go.onclick = async () => {
   go.disabled = true; msg.textContent = ''; code.textContent = '';
   try {
