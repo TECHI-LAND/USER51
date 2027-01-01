@@ -198,11 +198,17 @@ export async function aiReply(msg, text, say, handover) {
   const past = history.get(jid) || [], ask_ = { role: 'user', content: text.slice(0, 1000) };
   try {
     const answer = await ask(s, [
-      { role: 'system', content: `You answer customers of a business on WhatsApp, briefly. Use only these facts:\n${s.aiInfo || '(none)'}\nNever confirm payments, orders or bookings. If the facts do not answer the question, reply with exactly HANDOVER.` },
+      { role: 'system', content: `You answer customers of a business on WhatsApp, briefly. Use only these facts:\n${s.aiInfo || '(none)'}\nNever confirm payments, orders or bookings. If the facts do not answer the question, reply with exactly HANDOVER. When the customer has to choose, end your reply with one line like: BUTTONS: Shop | Book | Agent (2 to 5 choices, 20 characters each at most). Use the words shop, book, agent or menu for those actions.` },
       ...past, ask_]);
     if (answer.includes('HANDOVER')) return handover();
     history.set(jid, [...past, ask_, { role: 'assistant', content: answer }].slice(-6));
-    return say({ text: answer });
+    const line = answer.match(/^BUTTONS:(.*)$/im);
+    const choices = [...new Set((line?.[1] || '').split('|').map((c) => c.trim().slice(0, 20)).filter(Boolean))].slice(0, 5);
+    const body = answer.replace(/^BUTTONS:.*$/im, '').trim() || 'Choose one:';
+    // The options are also written out, in case WhatsApp hides the buttons
+    const sent = await say({ text: choices.length ? `${body}\n\nOptions: ${choices.join(', ')}` : body });
+    if (choices.length) await ctx.buttons(jid, 'Tap to choose', choices.map((c) => [`ai:${c}`, c]))?.catch((e) => console.error('Buttons failed:', e));
+    return sent;
   } catch (err) { warnOwner(`AI: ${err.message}`); }
 }
 
