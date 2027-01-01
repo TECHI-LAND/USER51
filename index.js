@@ -75,8 +75,10 @@ async function start() {
       if (sent.has(msg.key.id)) continue;
       const content = normalizeMessageContent(msg.message);
       if (!content) continue;
-      const tapped = getButtonReplyId(content) || getListReplyId(content);
-      const text = (content.conversation || content.extendedTextMessage?.text || '').trim();
+      let tapped = getButtonReplyId(content) || getListReplyId(content);
+      let text = (content.conversation || content.extendedTextMessage?.text || '').trim();
+      // A tap on an AI button counts as the customer typing that option
+      if (tapped?.startsWith('ai:')) { text = tapped.slice(3); tapped = null; }
       const jid = msg.key.remoteJid;
       const say = async (out) => {
         // Blue ticks and "typing..." are cosmetic, so failures are ignored
