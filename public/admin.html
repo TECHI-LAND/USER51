@@ -1,67 +1,131 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin</title>
-<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1.5rem}input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.3rem 0}.box{height:16rem;overflow:auto;white-space:pre-wrap;word-break:break-word;border:1px solid;padding:.5rem;font-size:.85rem}</style>
-<h1>Admin</h1><p><a href="/shop">Shop</a> · <a href="/commands">Commands</a> · <a href="/">Pairing</a></p>
-<input id="pw" type="password" placeholder="Admin password"><button id="load">Open</button><p id="msg"></p>
-<h2>Business name</h2><input id="bizName" maxlength="40" placeholder="Shown in the menu"><h2>AI replies (NVIDIA)</h2><input id="nvidiaKey" type="password" placeholder="NVIDIA API key (nvapi-…)" autocomplete="off"><p id="hint"></p>
-<textarea id="aiInfo" rows="6" maxlength="4000" placeholder="Facts about your business: prices, location, delivery"></textarea>
-<input id="nvidiaModel" placeholder="Model (empty = nemotron-3-super)"><label><input id="aiOn" type="checkbox" style="width:auto"> Turn AI on</label>
-<h2>Banned words in groups</h2><input id="banned" placeholder="Separate with commas">
-<button id="save">Save</button><button id="bak">Download backup</button><label>Restore a backup <input id="res" type="file" accept=".json"></label>
-<h2>Live console <span id="live"></span></h2><pre id="events" class="box"></pre><h2>Messages</h2><pre id="chats" class="box"></pre><h2>Orders</h2><ul id="orders"></ul><h2>Bookings</h2><ul id="bookings"></ul>
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:auto;padding:1rem}input,textarea,select,button{font:inherit;width:100%;box-sizing:border-box;padding:.55rem;margin:.2rem 0}nav{display:flex;overflow:auto;gap:.3rem}nav button,.row button{width:auto;margin-right:.3rem}.row{border-bottom:1px solid;padding:.4rem 0;white-space:pre-wrap;word-break:break-word}.box{height:14rem;overflow:auto;border:1px solid;padding:.4rem;white-space:pre-wrap;font-size:.85rem}section{display:none}section.on{display:block}</style>
+<h1>Admin <small id="live"></small></h1>
+<input id="user" placeholder="Staff name (owner leaves empty)"><input id="pw" type="password" placeholder="Password"><button id="load">Open</button><p id="msg" aria-live="polite"></p><nav id="nav"></nav>
+<section id="Home"><div id="home"></div><div id="controls"></div><h3>Console</h3><div id="events" class="box"></div></section>
+<section id="Chats"><div id="chats" class="box"></div><select id="to"></select><select id="qr"></select><textarea id="text" placeholder="Reply"></textarea><button id="send">Send reply</button><button id="qadd">Save as quick reply</button></section>
+<section id="Orders"><div id="orders"></div><h3>Payments</h3><button id="csv">Download CSV</button><div id="payments"></div></section>
+<section id="Bookings"><div id="bookings"></div><input id="date" type="date"><button id="close">Close this day</button></section>
+<section id="Customers"><div id="customers"></div></section>
+<section id="Sales"><h3>Stock</h3><div id="products"></div><h3>Discount codes</h3><div id="codes"></div><button id="newcode">New code</button><h3>Broadcast</h3><p id="aud"></p><textarea id="offer" maxlength="1000" placeholder="Your offer"></textarea><button id="blast">Send broadcast</button></section>
+<section id="Settings"><p><a href="/shop">Shop and opening hours</a> · <a href="/commands">Commands</a> · <a href="/">Pairing</a></p>
+<input id="bizName" placeholder="Business name"><textarea id="aiInfo" rows="6" maxlength="4000" placeholder="Business facts"></textarea><input id="nvidiaKey" type="password" placeholder="NVIDIA API key" autocomplete="off"><p id="hint"></p><input id="nvidiaModel" placeholder="Model"><label><input id="aiOn" type="checkbox" style="width:auto"> AI on</label><input id="banned" placeholder="Banned group words"><button id="save">Save settings</button>
+<h3>Test the AI</h3><input id="question" placeholder="Ask like a customer"><button id="ask">Test</button><p id="answer"></p>
+<h3>Keep chat history (days, 0 = off)</h3><input id="days" type="number" min="0" max="30" placeholder="7"><button id="keep">Set</button>
+<h3>Staff logins</h3><div id="staff"></div><button id="newstaff">Add staff</button>
+<h3>Backup</h3><button id="bak">Download</button><label>Restore <input id="res" type="file" accept=".json"></label></section>
 <script>
 const $ = (i) => document.getElementById(i);
-async function api(data, query = '') {
-  const r = await fetch('/api/admin' + query, { method: data ? 'POST' : 'GET', headers: { 'x-password': $('pw').value }, body: data && JSON.stringify(data) });
+let tab = 'Home', timer, payments = [];
+async function call(url, body) {
+  const r = await fetch(url, { method: body ? 'POST' : 'GET', headers: { 'x-user': $('user').value.trim(), 'x-password': $('pw').value }, body: body && JSON.stringify(body) });
   const d = await r.json();
   if (!r.ok) throw new Error(d.error);
   return d;
 }
-const item = (text) => Object.assign(document.createElement('li'), { textContent: text });
-function show(d) {
-  for (const f of ['bizName', 'aiInfo', 'nvidiaModel', 'banned']) $(f).value = d[f];
-  $('aiOn').checked = d.aiOn === '1';
-  $('hint').textContent = d.keyHint ? `Saved key ends ${d.keyHint}` : 'No key saved.';
-  $('orders').replaceChildren(...d.orders.map((o) => {
-    const li = item(`${o.at}: ${o.item}, KES ${o.amount}, ${o.phone}, ${o.receipt} ${o.address || ''} ${o.delivered ? '✅ delivered' : ''}`);
-    if (!o.delivered) li.append(Object.assign(document.createElement('button'), { textContent: 'Mark delivered', onclick: () => run(() => api({ delivered: o.id })) }));
-    return li;
+const dash = (action, data) => call('/api/dash', { action, ...data });
+const run = async (fn) => { try { const d = await fn(); $('msg').textContent = d?.message || ''; } catch (e) { $('msg').textContent = e.message; } };
+const act = (action, data) => run(async () => { const d = await dash(action, data); await show(); return d; });
+const button = (label, fn) => Object.assign(document.createElement('button'), { textContent: label, onclick: fn });
+function list(id, items, text, buttons = () => []) {
+  $(id).replaceChildren(...items.map((x) => {
+    const row = Object.assign(document.createElement('div'), { className: 'row', textContent: text(x) + '\n' });
+    row.append(...buttons(x));
+    return row;
   }));
-  $('bookings').replaceChildren(...d.bookings.map((b) => item(`${b.when}: ${b.phone || 'chat'}`)));
+  if (!items.length) $(id).textContent = 'Nothing yet.';
 }
-const run = async (fn) => { $('msg').textContent = ''; try { show(await fn()); $('msg').textContent = 'Done.'; } catch (e) { $('msg').textContent = e.message; } };
-let timer;
-// Updates the console every 5 seconds, and stops if the password is refused
-async function watch() {
-  clearTimeout(timer);
-  try {
-    const r = await fetch('/api/console', { headers: { 'x-password': $('pw').value } });
-    if (!r.ok) { $('live').textContent = '(stopped)'; return; }
-    const d = await r.json();
-    const time = (v) => new Date(v).toLocaleTimeString();
-    const fill = (id, lines) => {
-      const box = $(id), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-      box.textContent = lines.join('\n') || 'Nothing yet.';
-      if (bottom) box.scrollTop = box.scrollHeight;
-    };
-    $('live').textContent = d.online ? '🟢 online' : '🔴 not active';
-    fill('events', d.events.map((e) => `${time(e.at)} ${e.error ? '❌ ' : ''}${e.text}`));
-    fill('chats', d.chats.map((m) => `${time(m.at)} ${m.out ? '➡️' : '⬅️'} ${m.chat}: ${m.text}`));
-  } catch { $('live').textContent = '(reconnecting)'; }
-  timer = setTimeout(watch, 5000);
-}
-$('load').onclick = () => { run(() => api()); watch(); };
-$('save').onclick = () => run(async () => {
-  const d = await api({ nvidiaKey: $('nvidiaKey').value, settings: { bizName: $('bizName').value, aiInfo: $('aiInfo').value, nvidiaModel: $('nvidiaModel').value, banned: $('banned').value, aiOn: $('aiOn').checked ? '1' : '' } });
-  $('nvidiaKey').value = ''; return d;
-});
-$('res').onchange = () => run(async () => {
-  const d = await api({ restore: JSON.parse(await $('res').files[0].text()) });
-  $('res').value = ''; return d;
-});
-$('bak').onclick = async () => {
-  try {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(await api(null, '?backup'))]));
-    Object.assign(document.createElement('a'), { href: url, download: 'backup.json' }).click();
-  } catch (e) { $('msg').textContent = e.message; }
+const ask = (q, fn) => { const v = prompt(q); if (v !== null) fn(v); };
+const views = {
+  async Home() {
+    const d = await dash('home');
+    $('home').textContent = '';
+    const lines = [...Object.entries(d.health), ...Object.entries(d.sales)].map(([k, v]) => `${k}: ${v}`).concat(d.best.map(([n, q]) => `Best seller: ${n} (${q})`));
+    for (const t of lines) $('home').append(Object.assign(document.createElement('div'), { textContent: t }));
+    $('controls').replaceChildren(...['pause', 'resume', 'restart', 'disconnect'].map((c) => button(c, () => confirm(`${c} the bot?`) && act('control', { do: c }))));
+    const c = await call('/api/console');
+    $('live').textContent = c.online ? '🟢' : '🔴';
+    $('events').textContent = c.events.map((e) => `${new Date(e.at).toLocaleTimeString()} ${e.text}`).join('\n');
+  },
+  async Chats() {
+    const { chats } = await dash('chats'), { quick } = await dash('quick');
+    const box = $('chats'), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.textContent = chats.map((m) => `${new Date(m.at).toLocaleString()} ${m.out ? '➡️' : '⬅️'} ${m.chat}: ${m.text}`).join('\n');
+    if (bottom) box.scrollTop = box.scrollHeight;
+    const keep = $('to').value;
+    $('to').replaceChildren(new Option('Choose a chat', ''), ...[...new Set(chats.map((m) => m.jid))].map((j) => new Option(j.split('@')[0], j)));
+    $('to').value = keep;
+    $('qr').replaceChildren(new Option('Quick replies', ''), ...Object.entries(quick).map(([n, t]) => new Option(n, t)));
+  },
+  async Orders() {
+    const { orders } = await dash('orders');
+    list('orders', orders, (o) => `${o.at} ${o.item}, KES ${o.amount}, ${o.phone} ${o.stage || ''} ${o.address || ''}`,
+      (o) => o.delivered ? [] : ['preparing', 'onway', 'delivered'].map((s) => button(s, () => act('progress', { id: o.id, stage: s }))));
+    if ($('user').value) return;
+    ({ payments } = await dash('payments'));
+    list('payments', payments, (p) => `${new Date(p.at).toLocaleString()} ${p.status} KES ${p.amount} ${p.phone} ${p.receipt || ''}`);
+  },
+  async Bookings() {
+    const d = await dash('bookings');
+    list('bookings', d.bookings, (b) => `${b.id} ${b.phone || ''} ${b.confirmed ? '✅' : ''}`, (b) => [
+      button('Confirm', () => act('booking', { id: b.id, do: 'confirm' })),
+      button('Move', () => ask('New time: YYYY-MM-DD HH:MM', (to) => act('booking', { id: b.id, do: 'move', to }))),
+      button('Cancel', () => confirm('Cancel this booking?') && act('booking', { id: b.id, do: 'cancel' }))]);
+    for (const date of d.closed) $('bookings').append(button(`Reopen ${date}`, () => act('closed', { date, open: true })));
+  },
+  async Customers() {
+    const { customers } = await dash('customers');
+    list('customers', customers, (c) => `${c.phone || c.jid.split('@')[0]}: ${c.orders} order(s), KES ${c.spent}, ${c.bookings} booking(s)`,
+      (c) => [button('Block', () => confirm('Block this customer?') && act('block', { phone: c.phone }))]);
+  },
+  async Sales() {
+    const d = await dash('products');
+    list('products', d.products, (p) => `${p.name}: ${p.stock ?? 'not counted'}`, (p) => [button('Set stock', () => ask('How many in stock?', (stock) => act('stock', { id: p.id, stock })))]);
+    list('codes', d.codes, (c) => `${c.id}: ${c.percent}% off, ${c.uses} use(s) left, until ${c.expires}. Customers send: code ${c.id}`);
+    $('aud').textContent = `Reaches ${(await dash('broadcast')).count} past customer(s), at most 50, once a day.`;
+  },
+  async Settings() {
+    const d = await call('/api/admin');
+    for (const f of ['bizName', 'aiInfo', 'nvidiaModel', 'banned']) $(f).value = d[f];
+    $('aiOn').checked = d.aiOn === '1';
+    $('hint').textContent = d.keyHint ? `Saved key ends ${d.keyHint}` : 'No key saved.';
+    list('staff', (await dash('staff')).staff, (n) => n, (n) => [button('Remove', () => act('staff', { name: n }))]);
+  },
 };
+const show = () => views[tab]();
+// Home and Chats refresh by themselves
+function tick() {
+  clearTimeout(timer);
+  timer = setTimeout(async () => { try { if (tab === 'Home' || tab === 'Chats') await show(); } catch (e) { $('msg').textContent = e.message; return; } tick(); }, 6000);
+}
+function open(name) {
+  tab = name;
+  for (const s of document.querySelectorAll('section')) s.className = s.id === name ? 'on' : '';
+  run(show); tick();
+}
+$('load').onclick = () => {
+  const tabs = $('user').value ? ['Chats', 'Orders', 'Bookings'] : Object.keys(views);
+  $('nav').replaceChildren(...tabs.map((n) => button(n, () => open(n))));
+  open(tabs[0]);
+};
+$('qr').onchange = () => { if ($('qr').value) $('text').value = $('qr').value; };
+$('send').onclick = () => run(async () => { await dash('reply', { jid: $('to').value, text: $('text').value }); $('text').value = ''; await show(); });
+$('qadd').onclick = () => ask('Name for this quick reply', (name) => act('quick', { name, text: $('text').value }));
+$('close').onclick = () => act('closed', { date: $('date').value });
+$('newcode').onclick = () => { const code = prompt('Code, e.g. WELCOME10'), percent = prompt('Percent off'), uses = prompt('How many uses?'), expires = prompt('Last day, YYYY-MM-DD'); if (code) act('code', { code, percent, uses, expires }); };
+$('blast').onclick = () => confirm('Send this offer to your past customers?') && run(() => dash('broadcast', { text: $('offer').value }));
+$('newstaff').onclick = () => { const name = prompt('Staff name'), password = prompt('Password, 8+ characters'); if (name && password) act('staff', { name, password }); };
+$('keep').onclick = () => act('keep', { days: $('days').value });
+$('ask').onclick = () => run(async () => { $('answer').textContent = (await dash('aitest', { question: $('question').value })).message; });
+$('csv').onclick = () => {
+  const cell = (v) => `"${String(v ?? '').replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+  const text = [['at', 'status', 'amount', 'phone', 'item', 'receipt'], ...payments.map((p) => [p.at, p.status, p.amount, p.phone, p.item, p.receipt])].map((r) => r.map(cell).join(',')).join('\n');
+  Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'payments.csv' }).click();
+};
+$('save').onclick = () => run(async () => {
+  await call('/api/admin', { nvidiaKey: $('nvidiaKey').value, settings: { bizName: $('bizName').value, aiInfo: $('aiInfo').value, nvidiaModel: $('nvidiaModel').value, banned: $('banned').value, aiOn: $('aiOn').checked ? '1' : '' } });
+  $('nvidiaKey').value = ''; await show(); return { message: 'Saved.' };
+});
+$('bak').onclick = () => run(async () => { Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([JSON.stringify(await call('/api/admin?backup'))])), download: 'backup.json' }).click(); });
+$('res').onchange = () => run(async () => { await call('/api/admin', { restore: JSON.parse(await $('res').files[0].text()) }); $('res').value = ''; return { message: 'Restored.' }; });
 </script>
