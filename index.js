@@ -13,6 +13,7 @@ import { mediaCommand, onReceipt, trackRead } from './media.js';
 import { sendMenu, menuCommand } from './menu.js';
 import { makeSessionId, useSessionId, isActive } from './session.js';
 import { extraCommand, rememberPoll, pollMessage, pollVotes, EXTRA_NAMES } from './extra.js';
+import { dash, staffLogin, customerWords } from './dash.js';
 import { ctx, sendLinks, runCommand, isOwner, getExtras, setExtras, resumePayments } from './extras.js';
 
 const OWNER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
@@ -88,6 +89,9 @@ async function start() {
     shouldIgnoreJid: (jid) => jid === 'status@broadcast',
   });
   ctx.sock = sock;
+  ctx.isOnline = () => online && active;
+  ctx.reconnect = reconnect;
+  ctx.logout = async () => { await sock.logout(); };
   ctx.alert = async (text) => OWNER && send(`${OWNER}@s.whatsapp.net`, { text });
   ctx.send = send;
   ctx.receipt = async (jid, text, url, code) => {
@@ -143,7 +147,7 @@ async function start() {
       const jid = msg.key.remoteJid;
       const media = ['image', 'video', 'audio', 'document', 'sticker', 'location'].find((k) => content[`${k}Message`]);
       const shown = text || (tapped && `[tapped ${tapped}]`) || (media && `[${media}] ${content[`${media}Message`].caption || ''}`);
-      if (shown) logChat(msg.key.participant ? `${jid.split('@')[0]} · ${msg.key.participant.split('@')[0]}` : jid, !!msg.key.fromMe, shown);
+      if (shown) logChat(jid, !!msg.key.fromMe, shown, msg.key.participant);
       const say = async (out) => {
         // Blue ticks and "typing..." are cosmetic, so failures are ignored
         if (!msg.key.fromMe) await (async () => {
@@ -155,6 +159,7 @@ async function start() {
       try {
         if (await gate(msg, text)) continue;
         if (await deliveryReply(msg, text, say)) continue;
+        if (await customerWords(msg, tapped || text, say)) continue;
         if (await extraCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
         if (await menuCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
         if (await mediaCommand(msg, tapped || text.replace(/^!/, ''), say)) continue;
@@ -190,18 +195,19 @@ const locked = (req) => {
   const f = fails.get(visitor(req));
   return !!f && f.count >= 10 && Date.now() - f.since < 900000;
 };
+function countFail(req) {
+  let f = fails.get(visitor(req));
+  if (!f || Date.now() - f.since > 900000) f = { count: 0, since: Date.now() };
+  f.count++;
+  fails.set(visitor(req), f);
+}
 const allowed = (req) => {
   if (locked(req)) return false;
   const given = Buffer.from(String(req.headers['x-password'] || ''));
   const real = Buffer.from(PASSWORD);
   const ok = real.length > 0 && given.length === real.length && timingSafeEqual(given, real);
   if (ok) fails.delete(visitor(req));
-  else {
-    let f = fails.get(visitor(req));
-    if (!f || Date.now() - f.since > 900000) f = { count: 0, since: Date.now() };
-    f.count++;
-    fails.set(visitor(req), f);
-  }
+  else countFail(req);
   return ok;
 };
 async function body(req, limit = 10000) {
@@ -237,6 +243,16 @@ http.createServer(async (req, res) => {
       if (changed || !online) { reconnect(); return json(res, 200, { message: 'Session saved. Connecting now.' }); }
       if (!active) await activate();
       return json(res, 200, { message: 'STACY XMD is connected.' });
+    }
+    if (path === '/api/dash' && req.method === 'POST') {
+      const name = String(req.headers['x-user'] || '');
+      let role;
+      if (name) {
+        if (await staffLogin(name, String(req.headers['x-password'] || ''))) role = 'staff';
+        else countFail(req);
+      } else if (allowed(req)) role = 'owner';
+      if (!role) return json(res, 401, { error: 'Wrong name or password.' });
+      return json(res, 200, await dash(await body(req), role));
     }
     if (path === '/api/console') {
       if (!allowed(req)) return json(res, 401, { error: 'Wrong password.' });

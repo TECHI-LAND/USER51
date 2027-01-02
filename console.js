@@ -12,5 +12,10 @@ for (const level of ['log', 'error']) {
     keep(events, { text: hide(args.map((a) => a?.message || String(a)).join(' ')).slice(0, 300), error: level === 'error' });
   };
 }
-export const logChat = (chat, out, text) => keep(chats, { chat: chat.split('@')[0], out, text: hide(text).slice(0, 500) });
+export const chatLog = { memory: chats, save: null };
+export function logChat(jid, out, text, sender) {
+  const entry = { jid, chat: jid.split('@')[0] + (sender ? ` · ${sender.split('@')[0]}` : ''), out, text: hide(text).slice(0, 500) };
+  keep(chats, entry);
+  chatLog.save?.({ at: new Date().toISOString(), ...entry }).catch(() => {});
+}
 export const readConsole = () => ({ events, chats });

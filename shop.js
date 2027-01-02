@@ -1,5 +1,6 @@
 import { redis } from './store.js';
 import { ctx, phoneOf, pay, autoReply, isOwner, hash, today } from './extras.js';
+import { discountFor } from './dash.js';
 import { pin } from './more.js';
 import { aiReply, choose } from './features.js';
 
@@ -9,6 +10,7 @@ const settings = () => hash('stacy:settings');
 
 const waiting = new Map(); // buyers who still have to send their M-Pesa number
 const prompts = new Map(); // recent prompt times, to stop someone spamming other numbers
+export const pauseChat = (jid) => paused.set(jid, Date.now() + 3600000);
 export const numberKey = (key) => `${key.remoteJid}|${key.participant || ''}`;
 const buyer = (key) => `${key.remoteJid}|${key.participant || ''}|${key.fromMe ? 'me' : ''}`;
 
@@ -46,7 +48,7 @@ export async function numberReply(msg, text, say) {
   prompts.set(who, [...recent, Date.now()]);
   await redis('HSET', 'stacy:numbers', numberKey(msg.key), phone);
   await redis('HSET', 'stacy:last', numberKey(msg.key), JSON.stringify({ id: order.id, qty: order.qty }));
-  await pay(msg, [String(order.price)], say, phone, order.item);
+  await pay(msg, [String(order.price)], say, phone, order.item, { product: order.id, qty: order.qty, code: order.code });
   return true;
 }
 
@@ -76,10 +78,13 @@ export async function shopCommand(msg, name, args, say) {
     else {
       const product = JSON.parse(products[id]);
       if (product.soldOut) return say({ text: `${product.name} is sold out.` }), true;
-      const qty = Number(args[1] || 1), price = product.price * qty;
+      const qty = Number(args[1] || 1);
+      const discount = await discountFor(jid);
+      const price = Math.max(1, Math.round(product.price * qty * (1 - (discount?.percent || 0) / 100)));
+      if (Number.isInteger(product.stock) && qty > product.stock) return say({ text: `Only ${product.stock} left.` }), true;
       if (!Number.isInteger(qty) || qty < 1 || price > 250000) return say({ text: 'That quantity is not allowed.' }), true;
       const item = qty > 1 ? `${qty} x ${product.name}` : product.name;
-      waiting.set(buyer(msg.key), { item, price, id, qty, until: Date.now() + 600000 });
+      waiting.set(buyer(msg.key), { item, price, id, qty, code: discount?.code, until: Date.now() + 600000 });
       const saved = await redis('HGET', 'stacy:numbers', numberKey(msg.key));
       // Masked, because a group can see the buttons
       const hidden = saved && `${saved.slice(0, 4)}***${saved.slice(-3)}`;

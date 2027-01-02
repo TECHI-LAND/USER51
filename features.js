@@ -147,6 +147,7 @@ export async function featureCommand(msg, text, say) {
     const closed = open && close && (Number(open) <= Number(close) ? hour < open || hour >= close : hour >= close && hour < open);
     let reply;
     if (isNaN(check) || check.toISOString().slice(0, 16) !== `${date}T${time}` || when <= stamp()) reply = 'To book, send: book YYYY-MM-DD HH:MM (a future time), e.g. book 2027-01-05 14:00';
+    else if (await redis('HGET', 'stacy:closed', date)) reply = 'We are closed that day. Send book to pick another.';
     else if (closed) reply = `We are open from ${open}:00 to ${close}:00.`;
     else if (mine.length >= 2) reply = 'You already have 2 bookings. Send unbook to cancel them.';
     else if (!(await redis('HSETNX', 'stacy:bookings', when, JSON.stringify({ jid, phone: phoneOf(msg.key) })))) reply = 'That time is taken. Try another.';
@@ -189,6 +190,13 @@ async function ask(s, messages) {
   const answer = data.choices?.[0]?.message?.content?.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   if (!answer) throw new Error(data.error?.message || data.detail || `NVIDIA replied with status ${res.status}`);
   return answer;
+}
+
+const instructions = (s) => `You answer customers of a business on WhatsApp, briefly. Use only these facts:\n${s.aiInfo || '(none)'}\nNever confirm payments, orders or bookings. If the facts do not answer the question, reply with exactly HANDOVER.`;
+export async function aiTest(question) {
+  const s = await hash('stacy:settings');
+  if (!s.nvidiaKey) throw new Error('Save an API key first.');
+  return ask(s, [{ role: 'system', content: instructions(s) }, { role: 'user', content: question }]);
 }
 
 const history = new Map();

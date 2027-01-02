@@ -1,6 +1,7 @@
 import { redis } from './store.js';
 import { answer } from './commands.js';
 import { progressButtons } from './menu.js';
+import { savePayment, afterSale } from './dash.js';
 import { react, askDelivery } from './more.js';
 import { saveOrder, warnOwner, choose } from './features.js';
 
@@ -54,6 +55,8 @@ async function watch(job, tries = 0) {
     const { payment: p } = await techland(`/${encodeURIComponent(id)}`);
     if (p.status === 'SUCCESS') {
       await redis('EVAL', COUNT_ONCE, 2, 'stacy:counted', `stacy:day:${today()}`, String(id), p.amount);
+      await savePayment(id, { status: 'SUCCESS', receipt: p.receipt });
+      await afterSale(id, job);
       const saved = { id, amount: p.amount, receipt: p.receipt };
       await redis('HSET', 'stacy:receipts', jid, JSON.stringify(saved));
       await saveOrder(id, { item: job.item || 'Payment', phone: job.phone, amount: p.amount, receipt: p.receipt, jid });
@@ -68,6 +71,7 @@ async function watch(job, tries = 0) {
     }
     if (p.status !== 'PENDING') {
       await ctx.send(jid, { text: `❌ Payment ${p.status.toLowerCase()}. ${p.message || ''}` });
+      await savePayment(id, { status: p.status });
       await react(job.key, '❌');
       return await done();
     }
@@ -85,7 +89,7 @@ export async function resumePayments() {
   }
 }
 
-export async function pay(msg, [amountText, typed], say, buyerPhone, item) {
+export async function pay(msg, [amountText, typed], say, buyerPhone, item, sale = {}) {
   const amount = Number(amountText);
   if (!Number.isInteger(amount) || amount < 1 || amount > 250000) {
     return say({ text: 'Use: pay 100  (whole shillings, 1 to 250000)' });
@@ -106,7 +110,8 @@ export async function pay(msg, [amountText, typed], say, buyerPhone, item) {
     return say({ text: `Payment failed: ${err.message}` });
   }
   // Save and start watching before replying, so a failed reply cannot lose the payment
-  const job = { id: made.id, jid: msg.key.remoteJid, phone, item, key: msg.key };
+  const job = { id: made.id, jid: msg.key.remoteJid, phone, item, key: msg.key, ...sale };
+  await savePayment(made.id, { status: 'PENDING', amount, phone, item: item || 'Payment' }).catch(console.error);
   react(msg.key, '👀');
   await redis('HSET', PENDING, job.id, JSON.stringify(job)).catch(console.error);
   watch(job).catch(console.error);
